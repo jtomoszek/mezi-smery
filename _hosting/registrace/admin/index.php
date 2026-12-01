@@ -61,7 +61,8 @@ if ($admin && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 ['email'=>$em, 'titul'=>clean($_POST['titul'] ?? ''), 'jmeno'=>clean($_POST['jmeno'] ?? ''),
                  'prijmeni'=>clean($_POST['prijmeni'] ?? ''), 'telefon'=>clean($_POST['telefon'] ?? ''),
                  'specializace'=>clean($_POST['specializace'] ?? '')],
-                clean($_POST['rocnik'] ?? AKTUALNI_ROCNIK) ?: AKTUALNI_ROCNIK, 'manuálně');
+                clean($_POST['rocnik'] ?? AKTUALNI_ROCNIK) ?: AKTUALNI_ROCNIK, 'manuálně', [],
+                max(1, min(10, (int)($_POST['pocet_osob'] ?? 1))));
             $zprava = $v['duplicitni'] ? 'Účastník už byl na tento ročník registrovaný — údaje byly doplněny.' : 'Účastník byl zaregistrován.';
             $a = 'prehled';
         }
@@ -146,8 +147,8 @@ if ($admin && $a === 'export') {
     header('Content-Disposition: attachment; filename="mezismery-ucastnici' . ($rocnik ? "-$rocnik" : '') . '.csv"');
     echo "\xEF\xBB\xBF"; // BOM pro Excel
     $out = fopen('php://output', 'w');
-    fputcsv($out, ['email','titul','jmeno','prijmeni','telefon','specializace','rocnik','stav','zdroj','registrovano'], ';', '"', '\\');
-    $sql = 'SELECT u.email,u.titul,u.jmeno,u.prijmeni,u.telefon,u.specializace,r.rocnik,r.stav,r.zdroj,r.vytvoreno
+    fputcsv($out, ['email','titul','jmeno','prijmeni','telefon','specializace','pocet_osob','rocnik','stav','zdroj','registrovano'], ';', '"', '\\');
+    $sql = 'SELECT u.email,u.titul,u.jmeno,u.prijmeni,u.telefon,u.specializace,r.pocet_osob,r.rocnik,r.stav,r.zdroj,r.vytvoreno
             FROM registrace r JOIN ucastnici u ON u.id = r.ucastnik_id';
     $par = [];
     if ($rocnik) { $sql .= ' WHERE r.rocnik = ?'; $par[] = $rocnik; }
@@ -162,7 +163,7 @@ $vybrany_rocnik = clean($_GET['rocnik'] ?? '');
 $hledat = clean($_GET['q'] ?? '');
 
 function nacti_registrace(PDO $pdo, string $rocnik, string $q): array {
-    $sql = 'SELECT r.id, r.rocnik, r.stav, r.zdroj, r.vytvoreno, r.fakt_nazev, r.fakt_ico,
+    $sql = 'SELECT r.id, r.rocnik, r.stav, r.zdroj, r.vytvoreno, r.fakt_nazev, r.fakt_ico, r.pocet_osob,
                    u.id AS uid, u.email, u.titul, u.jmeno, u.prijmeni, u.telefon, u.specializace,
                    (SELECT COUNT(*) FROM registrace r2 WHERE r2.ucastnik_id = u.id) AS pocet_rocniku
             FROM registrace r JOIN ucastnici u ON u.id = r.ucastnik_id WHERE 1=1';
@@ -282,9 +283,13 @@ code{background:#eef;padding:2px 6px;border-radius:6px;font-size:12.5px}
       $aktualni = (int)$aktualni->fetchColumn();
       $kontaktu = (int)$pdo->query('SELECT COUNT(*) FROM ucastnici')->fetchColumn();
       $vraceji = (int)$pdo->query('SELECT COUNT(*) FROM (SELECT ucastnik_id FROM registrace GROUP BY ucastnik_id HAVING COUNT(*) > 1)')->fetchColumn();
+      $osob = $pdo->prepare('SELECT COALESCE(SUM(pocet_osob),0) FROM registrace WHERE rocnik = ? AND stav != ?');
+      $osob->execute([AKTUALNI_ROCNIK, 'zrušená']);
+      $osob = (int)$osob->fetchColumn();
     ?>
     <div class="mrizka">
       <div class="dlazdice"><b><?=$aktualni?></b><span>ročník <?=e(AKTUALNI_ROCNIK)?></span></div>
+      <div class="dlazdice"><b><?=$osob?></b><span>osob celkem (ročník <?=e(AKTUALNI_ROCNIK)?>)</span></div>
       <div class="dlazdice"><b><?=$celkem?></b><span>registrací celkem</span></div>
       <div class="dlazdice"><b><?=$kontaktu?></b><span>kontaktů v databázi</span></div>
       <div class="dlazdice"><b><?=$vraceji?></b><span>vracejících se účastníků</span></div>
@@ -302,12 +307,13 @@ code{background:#eef;padding:2px 6px;border-radius:6px;font-size:12.5px}
         <a class="btn btn-mini" style="margin-left:auto" href="?a=export&rocnik=<?=e($vybrany_rocnik)?>">⬇ Export CSV<?= $vybrany_rocnik ? ' ('.e($vybrany_rocnik).')' : '' ?></a>
       </form>
       <table>
-        <tr><th>Jméno</th><th>E-mail</th><th class="skryt-mobil">Telefon</th><th>Ročník</th><th>Stav</th><th class="skryt-mobil">Zdroj</th><th class="skryt-mobil">Účasti</th><th class="skryt-mobil">Vytvořeno</th><th></th></tr>
+        <tr><th>Jméno</th><th>E-mail</th><th class="skryt-mobil">Telefon</th><th>Osob</th><th>Ročník</th><th>Stav</th><th class="skryt-mobil">Zdroj</th><th class="skryt-mobil">Účasti</th><th class="skryt-mobil">Vytvořeno</th><th></th></tr>
         <?php foreach (nacti_registrace($pdo, $vybrany_rocnik, $hledat) as $r): ?>
         <tr>
           <td><?=e(trim($r['titul'].' '.$r['jmeno'].' '.$r['prijmeni']))?><?= $r['fakt_ico'] ? ' <span title="Má fakturační údaje">🧾</span>' : '' ?></td>
           <td><a href="mailto:<?=e($r['email'])?>"><?=e($r['email'])?></a></td>
           <td class="skryt-mobil"><?=e($r['telefon'])?></td>
+          <td><?= (int)$r['pocet_osob'] > 1 ? '<span class="op">'.(int)$r['pocet_osob'].'</span>' : '1' ?></td>
           <td><?=e($r['rocnik'])?></td>
           <td>
             <form class="inline" method="post" action="?a=stav">
@@ -374,8 +380,11 @@ code{background:#eef;padding:2px 6px;border-radius:6px;font-size:12.5px}
           <div><label class="b">Telefon</label><input type="text" name="telefon" style="width:100%"></div>
           <div><label class="b">Specializace</label><input type="text" name="specializace" style="width:100%"></div>
         </div>
-        <label class="b">Ročník</label>
-        <select name="rocnik"><?php foreach ($rocniky as $r): ?><option <?= $r===AKTUALNI_ROCNIK?'selected':'' ?>><?=e($r)?></option><?php endforeach; ?><option>2025</option><option>2026</option></select>
+        <div class="radek">
+          <div><label class="b">Ročník</label>
+          <select name="rocnik"><?php foreach ($rocniky as $r): ?><option <?= $r===AKTUALNI_ROCNIK?'selected':'' ?>><?=e($r)?></option><?php endforeach; ?><option>2025</option><option>2026</option></select></div>
+          <div><label class="b">Počet osob</label><input type="number" name="pocet_osob" value="1" min="1" max="10" style="width:100%"></div>
+        </div>
         <p style="margin-top:16px"><button class="btn">Uložit registraci</button></p>
         <p class="pozn">Potvrzovací e-mail se při ručním přidání neposílá — hodí se pro telefonické přihlášky.</p>
       </form>

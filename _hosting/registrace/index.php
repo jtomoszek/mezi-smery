@@ -6,6 +6,7 @@ session_boot();
 $odeslano = false; $chyby = []; $duplicitni = false;
 $f = ['titul'=>'','jmeno'=>'','prijmeni'=>'','email'=>'','telefon'=>'','specializace'=>'',
       'fakt_nazev'=>'','fakt_ico'=>'','fakt_dic'=>'','fakt_adresa'=>''];
+$pocet_osob = 1;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_check();
@@ -13,6 +14,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!empty($_POST['web'])) { exit('OK'); }
 
     foreach ($f as $k => $v) { $f[$k] = clean((string)($_POST[$k] ?? '')); }
+    $pocet_osob = max(1, min(5, (int)($_POST['pocet_osob'] ?? 1)));
 
     if ($f['jmeno'] === '')            $chyby[] = 'Vyplňte prosím jméno.';
     if ($f['prijmeni'] === '')         $chyby[] = 'Vyplňte prosím příjmení.';
@@ -24,32 +26,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ['email'=>$f['email'], 'titul'=>$f['titul'], 'jmeno'=>$f['jmeno'], 'prijmeni'=>$f['prijmeni'],
              'telefon'=>$f['telefon'], 'specializace'=>$f['specializace']],
             AKTUALNI_ROCNIK, 'web',
-            ['nazev'=>$f['fakt_nazev'], 'ico'=>$f['fakt_ico'], 'dic'=>$f['fakt_dic'], 'adresa'=>$f['fakt_adresa']]
+            ['nazev'=>$f['fakt_nazev'], 'ico'=>$f['fakt_ico'], 'dic'=>$f['fakt_dic'], 'adresa'=>$f['fakt_adresa']],
+            $pocet_osob
         );
         $odeslano = true;
         $duplicitni = $vysledek['duplicitni'];
 
         if (!$duplicitni) {
             $cele_jmeno = trim($f['titul'] . ' ' . $f['jmeno'] . ' ' . $f['prijmeni']);
-            // e-mail organizátorovi
-            posli_mail(MAIL_ORGANIZATOR,
+            $osob_text = $pocet_osob === 1 ? '1 osoba' : ($pocet_osob <= 4 ? "$pocet_osob osoby" : "$pocet_osob osob");
+
+            // e-mail organizátorovi (HTML v grafice webu)
+            $radek = function (string $n, string $v): string {
+                return '<tr><td style="padding:6px 14px 6px 0;color:#777;font-size:13px;text-transform:uppercase;letter-spacing:.05em;white-space:nowrap;vertical-align:top;">' . $n . '</td>'
+                     . '<td style="padding:6px 0;color:#1a1a2e;">' . ($v !== '' ? e($v) : '—') . '</td></tr>';
+            };
+            posli_mail_html(MAIL_ORGANIZATOR,
                 'Nová registrace — ' . NAZEV_AKCE . ': ' . $cele_jmeno,
-                "Nová registrace na " . NAZEV_AKCE . " (" . TERMIN_AKCE . ")\n\n"
-                . "Jméno: $cele_jmeno\nE-mail: {$f['email']}\nTelefon: {$f['telefon']}\n"
-                . "Specializace: {$f['specializace']}\n\n"
-                . "Fakturační údaje:\n"
-                . "Název: {$f['fakt_nazev']}\nIČO: {$f['fakt_ico']}\nDIČ: {$f['fakt_dic']}\nAdresa: {$f['fakt_adresa']}\n\n"
-                . "Administrace: https://registrace.mezismery.cz/admin/",
+                'Nov&#225; registrace',
+                '<p style="margin:0 0 18px;">Na ro&#269;n&#237;k <strong>' . e(AKTUALNI_ROCNIK) . '</strong> p&#345;i&#353;la nov&#225; registrace z webu.</p>'
+                . '<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;font-family:inherit;font-size:15px;">'
+                . $radek('Jméno', $cele_jmeno)
+                . $radek('E-mail', $f['email'])
+                . $radek('Telefon', $f['telefon'])
+                . $radek('Specializace', $f['specializace'])
+                . $radek('Počet osob', $osob_text)
+                . $radek('Fakturace', trim($f['fakt_nazev'] . ($f['fakt_ico'] ? ', IČO ' . $f['fakt_ico'] : '') . ($f['fakt_dic'] ? ', DIČ ' . $f['fakt_dic'] : '')))
+                . $radek('Fakt. adresa', $f['fakt_adresa'])
+                . '</table>'
+                . '<p style="margin:22px 0 0;"><a href="https://registrace.mezismery.cz/admin/" style="display:inline-block;background-color:#0027BA;color:#FFB3C1;text-decoration:none;border-radius:999px;padding:13px 26px;font-size:13px;letter-spacing:.5px;text-transform:uppercase;">Otev&#345;&#237;t administraci</a></p>',
                 $f['email']);
-            // potvrzení účastníkovi
-            posli_mail($f['email'],
+
+            // potvrzení účastníkovi (HTML v grafice webu)
+            posli_mail_html($f['email'],
                 'Potvrzení registrace — ' . NAZEV_AKCE,
-                "Dobrý den,\n\nděkujeme za Vaši registraci na " . NAZEV_AKCE
-                . " (" . TERMIN_AKCE . ", " . MISTO_AKCE . ").\n\n"
-                . "Registrační poplatek: " . CENA_VCAS . " / " . CENA_POZDE . "\n"
-                . "Pokyny k platbě Vám zašleme v samostatném e-mailu.\n\n"
-                . "V případě dotazů se obraťte na " . MAIL_ORGANIZATOR . " nebo +420 604 289 352.\n\n"
-                . "Těšíme se na Vás!\nTým " . NAZEV_AKCE . "\n" . WEB_URL,
+                'D&#283;kujeme za va&#353;i registraci',
+                '<p style="margin:0 0 16px;">Dobr&#253; den,</p>'
+                . '<p style="margin:0 0 16px;">d&#283;kujeme za Va&#353;i registraci na <strong>' . e(NAZEV_AKCE) . '</strong> — multioborov&#233; setk&#225;n&#237; pro ambulantn&#237; specialisty.</p>'
+                . mail_box(
+                    '<strong style="text-transform:uppercase;letter-spacing:.5px;">Term&#237;n:</strong> ' . e(TERMIN_AKCE) . '<br>'
+                  . '<strong style="text-transform:uppercase;letter-spacing:.5px;">M&#237;sto:</strong> ' . e(MISTO_AKCE) . '<br>'
+                  . '<strong style="text-transform:uppercase;letter-spacing:.5px;">Po&#269;et osob:</strong> ' . e($osob_text) . '<br>'
+                  . '<strong style="text-transform:uppercase;letter-spacing:.5px;">Poplatek:</strong> ' . e(CENA_VCAS) . ', pot&#233; ' . e(CENA_POZDE))
+                . '<p style="margin:0 0 16px;">Pokyny k&nbsp;platb&#283; V&#225;m za&#353;leme v&nbsp;samostatn&#233;m e-mailu.</p>'
+                . '<p style="margin:0 0 16px;">V&nbsp;p&#345;&#237;pad&#283; dotaz&#367; se obra&#357;te na <a href="mailto:' . e(MAIL_ORGANIZATOR) . '" style="color:#0027BA;">' . e(MAIL_ORGANIZATOR) . '</a> nebo +420&nbsp;604&nbsp;289&nbsp;352.</p>'
+                . '<p style="margin:0;">T&#283;&#353;&#237;me se na V&#225;s!<br><strong>T&#253;m ' . e(NAZEV_AKCE) . '</strong></p>',
                 MAIL_ORGANIZATOR);
         }
     }
@@ -76,8 +97,9 @@ h1{font-weight:400;text-transform:uppercase;letter-spacing:-.05em;line-height:.9
 .form-card{background:var(--blue);border-radius:var(--radius);padding:36px}
 .form-card h2{color:var(--pink);font-weight:400;text-transform:uppercase;letter-spacing:-.03em;font-size:clamp(22px,3vw,30px);margin-bottom:22px}
 label{display:flex;flex-direction:column;gap:8px;font-size:12px;font-weight:500;letter-spacing:.05em;text-transform:uppercase;color:rgba(255,179,193,.75);margin-bottom:16px}
-input[type=text],input[type=email],input[type=tel],textarea{font-family:inherit;font-size:16px;color:var(--pink);background:transparent;border:1px solid rgba(255,179,193,.35);border-radius:10px;padding:14px 16px;outline:none}
-input:focus,textarea:focus{border-color:var(--pink)}
+input[type=text],input[type=email],input[type=tel],textarea,select{font-family:inherit;font-size:16px;color:var(--pink);background:transparent;border:1px solid rgba(255,179,193,.35);border-radius:10px;padding:14px 16px;outline:none}
+select option{color:var(--blue);background:#fff}
+input:focus,textarea:focus,select:focus{border-color:var(--pink)}
 input::placeholder{color:rgba(255,179,193,.45)}
 .radek{display:grid;grid-template-columns:1fr 2fr 2fr;gap:12px}
 .radek2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -126,7 +148,19 @@ button:hover{background:var(--pink);color:var(--blue)}
           <label>E-mail *<input type="email" name="email" value="<?=e($f['email'])?>" required placeholder="vas@email.cz"></label>
           <label>Telefon<input type="tel" name="telefon" value="<?=e($f['telefon'])?>" placeholder="+420"></label>
         </div>
-        <label>Specializace / odbornost<input type="text" name="specializace" value="<?=e($f['specializace'])?>" placeholder="např. gastroenterologie"></label>
+        <div class="radek2">
+          <label>Specializace / odbornost<input type="text" name="specializace" value="<?=e($f['specializace'])?>" placeholder="např. gastroenterologie"></label>
+          <label>Počet osob
+            <select name="pocet_osob">
+              <option value="1" <?= $pocet_osob===1?'selected':'' ?>>Přijdu sám / sama</option>
+              <option value="2" <?= $pocet_osob===2?'selected':'' ?>>2 osoby</option>
+              <option value="3" <?= $pocet_osob===3?'selected':'' ?>>3 osoby</option>
+              <option value="4" <?= $pocet_osob===4?'selected':'' ?>>4 osoby</option>
+              <option value="5" <?= $pocet_osob===5?'selected':'' ?>>5 osob</option>
+            </select>
+          </label>
+        </div>
+        <p class="info">Pokud přijdete s kolegy či doprovodem, vyberte celkový počet osob — registrační poplatek se hradí za každou osobu.</p>
 
         <div class="oddel">Fakturační údaje (nepovinné)</div>
         <p class="info">Vyplňte, pokud chcete fakturu na ordinaci / s.r.o. — využijeme je při vystavení dokladu.</p>

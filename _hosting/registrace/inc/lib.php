@@ -60,10 +60,13 @@ function init_schema(PDO $pdo): void {
         fakt_dic TEXT DEFAULT '',
         fakt_adresa TEXT DEFAULT '',
         cislo_faktury TEXT DEFAULT '',     -- připraveno pro napojení fakturace
+        pocet_osob INTEGER DEFAULT 1,      -- kolik osob přijde (včetně registrovaného)
         poznamka TEXT DEFAULT '',
         vytvoreno TEXT DEFAULT (datetime('now','localtime')),
         UNIQUE(ucastnik_id, rocnik)
     )");
+    // migrace existující DB: doplnění sloupce pocet_osob
+    try { $pdo->exec("ALTER TABLE registrace ADD COLUMN pocet_osob INTEGER DEFAULT 1"); } catch (PDOException $ex) { /* sloupec už existuje */ }
     $pdo->exec("CREATE TABLE IF NOT EXISTS admini (
         id INTEGER PRIMARY KEY,
         email TEXT UNIQUE NOT NULL COLLATE NOCASE,
@@ -127,12 +130,74 @@ function posli_mail(string $komu, string $predmet, string $telo, string $replyTo
     return @mail($komu, $predmet_enc, $telo, implode("\r\n", $hlavicky));
 }
 
+/**
+ * HTML e-mail v grafice webu MEZI/SMĚRY (modrá #0027BA, růžová #FFB3C1).
+ * $obsah je HTML těla (bez obalu). Vše inline styly kvůli e-mailovým klientům.
+ */
+function mail_sablona(string $nadpis, string $obsah): string {
+    $rok = date('Y');
+    return '<!DOCTYPE html>
+<html lang="cs">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+<body style="margin:0;padding:0;background-color:#F4F4F4;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#F4F4F4;padding:24px 0;">
+<tr><td align="center" style="padding:24px 12px;">
+  <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
+    <!-- hlavička -->
+    <tr><td style="background-color:#0027BA;border-radius:20px 20px 0 0;padding:36px 36px 30px;text-align:center;">
+      <div style="font-family:\'Space Grotesk\',Arial,Helvetica,sans-serif;font-size:26px;font-weight:500;letter-spacing:1px;color:#FFB3C1;">MEZI/SM&#282;RY</div>
+      <div style="font-family:\'Space Grotesk\',Arial,Helvetica,sans-serif;font-size:11px;letter-spacing:3px;color:#FFB3C1;opacity:.8;padding-top:10px;">[ KOMUNIKACE / PR&#193;VO / FINANCE / ZDRAV&#205; ]</div>
+    </td></tr>
+    <!-- nadpis -->
+    <tr><td style="background-color:#0027BA;padding:0 36px 36px;text-align:center;">
+      <div style="font-family:\'Space Grotesk\',Arial,Helvetica,sans-serif;font-size:30px;line-height:1.15;color:#FFFFFF;text-transform:uppercase;">' . $nadpis . '</div>
+    </td></tr>
+    <!-- obsah -->
+    <tr><td style="background-color:#FFFFFF;padding:36px;font-family:\'Space Grotesk\',Arial,Helvetica,sans-serif;font-size:15px;line-height:1.65;color:#1a1a2e;">
+      ' . $obsah . '
+    </td></tr>
+    <!-- patička -->
+    <tr><td style="background-color:#0027BA;border-radius:0 0 20px 20px;padding:24px 36px;text-align:center;">
+      <div style="font-family:\'Space Grotesk\',Arial,Helvetica,sans-serif;font-size:13px;color:#FFB3C1;">
+        <a href="' . WEB_URL . '" style="color:#FFB3C1;text-decoration:underline;">mezismery.cz</a>
+        &nbsp;&middot;&nbsp; ' . e(NAZEV_AKCE) . ' &nbsp;&middot;&nbsp; ' . e(TERMIN_AKCE) . '
+      </div>
+      <div style="font-family:\'Space Grotesk\',Arial,Helvetica,sans-serif;font-size:11px;color:#FFB3C1;opacity:.6;padding-top:8px;">&copy; ' . $rok . ' 4Education s.r.o.</div>
+    </td></tr>
+  </table>
+</td></tr>
+</table>
+</body>
+</html>';
+}
+
+/** Růžový zvýrazněný box do e-mailu (termín, místo, cena…). */
+function mail_box(string $html): string {
+    return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:22px 0;"><tr>
+      <td style="background-color:#FFB3C1;border-radius:14px;padding:20px 24px;font-family:\'Space Grotesk\',Arial,Helvetica,sans-serif;font-size:15px;line-height:1.7;color:#0027BA;">' . $html . '</td>
+    </tr></table>';
+}
+
+/** Odeslání HTML e-mailu (šablona webu). */
+function posli_mail_html(string $komu, string $predmet, string $nadpis, string $obsah, string $replyTo = ''): bool {
+    $hlavicky = [
+        'From: ' . NAZEV_AKCE . ' <' . MAIL_FROM . '>',
+        'MIME-Version: 1.0',
+        'Content-Type: text/html; charset=UTF-8',
+        'Content-Transfer-Encoding: 8bit',
+    ];
+    if ($replyTo && valid_email($replyTo)) { $hlavicky[] = 'Reply-To: ' . $replyTo; }
+    $predmet_enc = '=?UTF-8?B?' . base64_encode($predmet) . '?=';
+    return @mail($komu, $predmet_enc, mail_sablona($nadpis, $obsah), implode("\r\n", $hlavicky));
+}
+
 // ---------- Registrace (sdílená logika: web / manuál / import) ----------
 /**
  * Založí/aktualizuje účastníka podle e-mailu a přidá registraci na ročník.
  * Vrací ['ok'=>bool, 'duplicitni'=>bool, 'ucastnik_id'=>int]
  */
-function zaregistruj(array $u, string $rocnik, string $zdroj, array $fakt = []): array {
+function zaregistruj(array $u, string $rocnik, string $zdroj, array $fakt = [], int $pocet_osob = 1): array {
+    $pocet_osob = max(1, min(10, $pocet_osob));
     $pdo = db();
     $st = $pdo->prepare('SELECT id FROM ucastnici WHERE email = ?');
     $st->execute([$u['email']]);
@@ -157,10 +222,11 @@ function zaregistruj(array $u, string $rocnik, string $zdroj, array $fakt = []):
     }
 
     try {
-        $pdo->prepare('INSERT INTO registrace (ucastnik_id, rocnik, zdroj, fakt_nazev, fakt_ico, fakt_dic, fakt_adresa, stav)
-                       VALUES (?,?,?,?,?,?,?,?)')
+        $pdo->prepare('INSERT INTO registrace (ucastnik_id, rocnik, zdroj, fakt_nazev, fakt_ico, fakt_dic, fakt_adresa, pocet_osob, stav)
+                       VALUES (?,?,?,?,?,?,?,?,?)')
             ->execute([$id, $rocnik, $zdroj,
                        $fakt['nazev'] ?? '', $fakt['ico'] ?? '', $fakt['dic'] ?? '', $fakt['adresa'] ?? '',
+                       $pocet_osob,
                        $zdroj === 'import' ? 'potvrzená' : 'nová']);
     } catch (PDOException $ex) {
         return ['ok' => true, 'duplicitni' => true, 'ucastnik_id' => (int)$id];
