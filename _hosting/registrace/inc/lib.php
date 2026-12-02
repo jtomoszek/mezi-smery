@@ -16,6 +16,9 @@ const MAIL_FROM         = 'registrace@mezismery.cz';
 const WEB_URL           = 'https://mezismery.cz';
 const CENA_VCAS         = '3 800 Kč (do 11. 3. 2027)';
 const CENA_POZDE        = '4 500 Kč (od 12. 3. 2027)';
+// zdroj pro tlačítko „Aktualizovat z GitHubu" v administraci
+const GITHUB_RAW        = 'https://raw.githubusercontent.com/jtomoszek/mezi-smery/main/_hosting/registrace/';
+const AKTUALIZOVATELNE  = ['index.php', 'inc/lib.php', 'admin/index.php'];
 
 // ---------- DB ----------
 function db(): PDO {
@@ -189,6 +192,61 @@ function posli_mail_html(string $komu, string $predmet, string $nadpis, string $
     if ($replyTo && valid_email($replyTo)) { $hlavicky[] = 'Reply-To: ' . $replyTo; }
     $predmet_enc = '=?UTF-8?B?' . base64_encode($predmet) . '?=';
     return @mail($komu, $predmet_enc, mail_sablona($nadpis, $obsah), implode("\r\n", $hlavicky));
+}
+
+// ---------- Aktualizace z GitHubu ----------
+/** Stáhne obsah URL (HTTPS). Vrací null při chybě. */
+function stahni_url(string $url): ?string {
+    if (function_exists('curl_init')) {
+        $c = curl_init($url);
+        curl_setopt_array($c, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_MAXREDIRS      => 3,
+            CURLOPT_TIMEOUT        => 25,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_USERAGENT      => 'mezismery-registrace-updater',
+        ]);
+        $d = curl_exec($c);
+        $kod = (int)curl_getinfo($c, CURLINFO_RESPONSE_CODE);
+        curl_close($c);
+        if ($d !== false && $kod === 200 && $d !== '') { return (string)$d; }
+        return null;
+    }
+    $ctx = stream_context_create(['http' => ['timeout' => 25, 'header' => "User-Agent: mezismery-registrace-updater\r\n"]]);
+    $d = @file_get_contents($url, false, $ctx);
+    return ($d === false || $d === '') ? null : $d;
+}
+
+/**
+ * Stáhne aktuální verze souborů z GitHubu a atomicky je přepíše.
+ * Nejprve stáhne a zkontroluje vše, teprve pak zapisuje. data/ se nedotýká.
+ * Vrací ['ok'=>bool, 'zprava'=>string]
+ */
+function aktualizuj_z_githubu(): array {
+    $koren = dirname(__DIR__);
+    $nove = [];
+    foreach (AKTUALIZOVATELNE as $s) {
+        $data = stahni_url(GITHUB_RAW . $s . '?t=' . time());
+        if ($data === null) {
+            return ['ok' => false, 'zprava' => "Stažení souboru {$s} z GitHubu selhalo — zkuste to za chvíli, nebo nahrajte soubory přes FTP."];
+        }
+        if (strncmp($data, '<?php', 5) !== 0) {
+            return ['ok' => false, 'zprava' => "Soubor {$s} z GitHubu nevypadá jako PHP — aktualizace přerušena, nic nebylo změněno."];
+        }
+        $nove[$s] = $data;
+    }
+    $hotovo = [];
+    foreach ($nove as $s => $data) {
+        $cil = $koren . '/' . $s;
+        $tmp = $cil . '.novy';
+        if (@file_put_contents($tmp, $data) === false || !@rename($tmp, $cil)) {
+            @unlink($tmp);
+            return ['ok' => false, 'zprava' => "Zápis souboru {$s} selhal (práva na FTP?). Aktualizováno předtím: " . ($hotovo ? implode(', ', $hotovo) : 'nic') . '.'];
+        }
+        $hotovo[] = $s;
+    }
+    return ['ok' => true, 'zprava' => 'Aktualizováno z GitHubu: ' . implode(', ', $hotovo) . '.'];
 }
 
 // ---------- Registrace (sdílená logika: web / manuál / import) ----------

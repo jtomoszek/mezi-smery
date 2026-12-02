@@ -128,6 +128,12 @@ if ($admin && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $a = 'spravci';
     }
 
+    if ($a === 'aktualizovat') {
+        $v = aktualizuj_z_githubu();
+        if ($v['ok']) { $zprava = $v['zprava']; } else { $chyba = $v['zprava']; }
+        $a = 'system';
+    }
+
     if ($a === 'heslo') {
         $h1 = (string)($_POST['heslo'] ?? '');
         if (strlen($h1) < 10) { $chyba = 'Heslo musí mít alespoň 10 znaků.'; }
@@ -267,6 +273,7 @@ code{background:#eef;padding:2px 6px;border-radius:6px;font-size:12.5px}
     <a href="?a=pridat" class="<?= $a==='pridat'?'akt':'' ?>">Přidat ručně</a>
     <a href="?a=import" class="<?= $a==='import'?'akt':'' ?>">Import</a>
     <a href="?a=spravci" class="<?= $a==='spravci'?'akt':'' ?>">Přístupy</a>
+    <a href="?a=system" class="<?= $a==='system'?'akt':'' ?>">Systém</a>
   </nav>
   <span class="kdo"><?=e($admin['email'])?> · <a style="color:var(--pink)" href="?a=heslo">změna hesla</a> · <a style="color:var(--pink)" href="?a=logout">odhlásit</a></span>
 </div>
@@ -442,6 +449,28 @@ jan.novak@email.cz;MUDr.;Jan;Novák;+420601234567"></textarea>
         <p style="margin-top:16px"><button class="btn">Vytvořit přístup</button></p>
         <p class="pozn">Heslo předejte bezpečnou cestou (ne e-mailem společně s adresou administrace). Nový uživatel si ho může změnit v „změna hesla“.</p>
       </form>
+    </div>
+
+  <?php elseif ($a === 'system'): ?>
+    <h1>Systém</h1>
+    <div class="karta">
+      <h1 style="font-size:20px">Verze souborů na serveru</h1>
+      <table style="margin-bottom:18px">
+        <tr><th>Soubor</th><th>Naposledy změněn</th><th>Velikost</th></tr>
+        <?php $koren = dirname(__DIR__); foreach (AKTUALIZOVATELNE as $s): $p = $koren . '/' . $s; ?>
+        <tr>
+          <td><code><?=e($s)?></code></td>
+          <td><?= file_exists($p) ? e(date('j. n. Y H:i', (int)filemtime($p))) : '<span style="color:#d9534f">chybí!</span>' ?></td>
+          <td><?= file_exists($p) ? number_format((float)filesize($p), 0, ',', ' ') . ' B' : '—' ?></td>
+        </tr>
+        <?php endforeach; ?>
+      </table>
+      <form method="post" action="?a=aktualizovat" onsubmit="return confirm('Stáhnout a nasadit aktuální verzi registračního systému z GitHubu?')">
+        <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
+        <button class="btn">⬇ Aktualizovat z GitHubu</button>
+      </form>
+      <p class="pozn">Stáhne nejnovější verzi souborů z repozitáře <code>jtomoszek/mezi-smery</code> (větev main, složka <code>_hosting/registrace</code>) a přepíše je na serveru.
+      Databáze registrací ve složce <code>data/</code> se aktualizace nijak nedotkne. Pokud stažení nebo kontrola kteréhokoli souboru selže, nezmění se nic.</p>
     </div>
 
   <?php elseif ($a === 'heslo'): ?>
