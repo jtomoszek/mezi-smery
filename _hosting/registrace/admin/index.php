@@ -49,6 +49,18 @@ if (!in_array($a, ['login', 'setup'], true)) { $admin = require_admin(); }
 $rocniky = $pdo->query("SELECT DISTINCT rocnik FROM registrace ORDER BY rocnik DESC")->fetchAll(PDO::FETCH_COLUMN);
 if (!in_array(AKTUALNI_ROCNIK, $rocniky, true)) { array_unshift($rocniky, AKTUALNI_ROCNIK); }
 
+/** Návrat na místo, odkud akce přišla (detail účastníka, nebo přehled s filtry). */
+function zpet_url(): string {
+    $uid = (int)($_POST['zpet_uid'] ?? 0);
+    if ($uid) { return '?a=detail&uid=' . $uid; }
+    $q = ['a' => 'prehled'];
+    foreach (['rocnik' => 'zpet_rocnik', 'stav' => 'zpet_stav', 'q' => 'zpet_q'] as $k => $p) {
+        $v = clean($_POST[$p] ?? '');
+        if ($v !== '') { $q[$k] = $v; }
+    }
+    return '?' . http_build_query($q);
+}
+
 if ($admin && $_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_check();
 
@@ -64,7 +76,7 @@ if ($admin && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 clean($_POST['rocnik'] ?? AKTUALNI_ROCNIK) ?: AKTUALNI_ROCNIK, 'manuálně', [],
                 max(1, min(10, (int)($_POST['pocet_osob'] ?? 1))));
             $zprava = $v['duplicitni'] ? 'Účastník už byl na tento ročník registrovaný — údaje byly doplněny.' : 'Účastník byl zaregistrován.';
-            $a = 'prehled';
+            header('Location: ?a=detail&uid=' . (int)$v['ucastnik_id'] . '&m=' . urlencode($zprava)); exit;
         }
     }
 
@@ -98,13 +110,40 @@ if ($admin && $_SERVER['REQUEST_METHOD'] === 'POST') {
         if (in_array($novy, $povolene, true)) {
             $pdo->prepare('UPDATE registrace SET stav = ? WHERE id = ?')->execute([$novy, (int)($_POST['id'] ?? 0)]);
         }
-        header('Location: ?a=prehled&rocnik=' . urlencode($_POST['zpet_rocnik'] ?? '')); exit;
+        header('Location: ' . zpet_url()); exit;
     }
 
     if ($a === 'smazat') {
         $pdo->prepare('DELETE FROM registrace WHERE id = ?')->execute([(int)($_POST['id'] ?? 0)]);
         // účastníky bez registrací nechávám v databázi kontaktů záměrně
-        header('Location: ?a=prehled&rocnik=' . urlencode($_POST['zpet_rocnik'] ?? '')); exit;
+        header('Location: ' . zpet_url()); exit;
+    }
+
+    if ($a === 'ucastnik-uloz') {
+        $uid = (int)($_POST['uid'] ?? 0);
+        $em = clean($_POST['email'] ?? '');
+        if (!valid_email($em)) { $chyba = 'Zadejte platný e-mail.'; $a = 'detail'; $_GET['uid'] = $uid; }
+        elseif (clean($_POST['jmeno'] ?? '') === '' || clean($_POST['prijmeni'] ?? '') === '') { $chyba = 'Vyplňte jméno a příjmení.'; $a = 'detail'; $_GET['uid'] = $uid; }
+        else {
+            try {
+                $pdo->prepare('UPDATE ucastnici SET email=?, titul=?, jmeno=?, prijmeni=?, telefon=?, specializace=?, poznamka=? WHERE id=?')
+                    ->execute([$em, clean($_POST['titul'] ?? ''), clean($_POST['jmeno'] ?? ''), clean($_POST['prijmeni'] ?? ''),
+                               clean($_POST['telefon'] ?? ''), clean($_POST['specializace'] ?? ''), clean($_POST['poznamka'] ?? '', 1000), $uid]);
+                header('Location: ?a=detail&uid=' . $uid . '&m=' . urlencode('Údaje účastníka uloženy.')); exit;
+            } catch (PDOException $ex) {
+                $chyba = 'Tento e-mail už má jiný účastník.'; $a = 'detail'; $_GET['uid'] = $uid;
+            }
+        }
+    }
+
+    if ($a === 'registrace-uloz') {
+        $rid = (int)($_POST['id'] ?? 0);
+        $uid = (int)($_POST['uid'] ?? 0);
+        $pdo->prepare('UPDATE registrace SET pocet_osob=?, fakt_nazev=?, fakt_ico=?, fakt_dic=?, fakt_adresa=?, poznamka=? WHERE id=?')
+            ->execute([max(1, min(10, (int)($_POST['pocet_osob'] ?? 1))),
+                       clean($_POST['fakt_nazev'] ?? ''), clean($_POST['fakt_ico'] ?? ''), clean($_POST['fakt_dic'] ?? ''),
+                       clean($_POST['fakt_adresa'] ?? ''), clean($_POST['poznamka'] ?? '', 1000), $rid]);
+        header('Location: ?a=detail&uid=' . $uid . '&m=' . urlencode('Registrace uložena.')); exit;
     }
 
     if ($a === 'spravci-pridat') {
@@ -146,6 +185,8 @@ if ($admin && $_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+if ($admin && isset($_GET['m']) && $zprava === '') { $zprava = clean((string)$_GET['m']); }
+
 // ---------- Export CSV ----------
 if ($admin && $a === 'export') {
     $rocnik = clean($_GET['rocnik'] ?? '');
@@ -153,8 +194,9 @@ if ($admin && $a === 'export') {
     header('Content-Disposition: attachment; filename="mezismery-ucastnici' . ($rocnik ? "-$rocnik" : '') . '.csv"');
     echo "\xEF\xBB\xBF"; // BOM pro Excel
     $out = fopen('php://output', 'w');
-    fputcsv($out, ['email','titul','jmeno','prijmeni','telefon','specializace','pocet_osob','rocnik','stav','zdroj','registrovano'], ';', '"', '\\');
-    $sql = 'SELECT u.email,u.titul,u.jmeno,u.prijmeni,u.telefon,u.specializace,r.pocet_osob,r.rocnik,r.stav,r.zdroj,r.vytvoreno
+    fputcsv($out, ['email','titul','jmeno','prijmeni','telefon','specializace','pocet_osob','rocnik','stav','zdroj','fakt_nazev','fakt_ico','fakt_dic','fakt_adresa','registrovano'], ';', '"', '\\');
+    $sql = 'SELECT u.email,u.titul,u.jmeno,u.prijmeni,u.telefon,u.specializace,r.pocet_osob,r.rocnik,r.stav,r.zdroj,
+                   r.fakt_nazev,r.fakt_ico,r.fakt_dic,r.fakt_adresa,r.vytvoreno
             FROM registrace r JOIN ucastnici u ON u.id = r.ucastnik_id';
     $par = [];
     if ($rocnik) { $sql .= ' WHERE r.rocnik = ?'; $par[] = $rocnik; }
@@ -166,19 +208,35 @@ if ($admin && $a === 'export') {
 
 // ---------- Data pro zobrazení ----------
 $vybrany_rocnik = clean($_GET['rocnik'] ?? '');
-$hledat = clean($_GET['q'] ?? '');
+$vybrany_stav   = clean($_GET['stav'] ?? '');
+$hledat         = clean($_GET['q'] ?? '');
+$stavy          = ['nová','potvrzená','zaplacená','zrušená'];
 
-function nacti_registrace(PDO $pdo, string $rocnik, string $q): array {
+function nacti_registrace(PDO $pdo, string $rocnik, string $stav, string $q): array {
     $sql = 'SELECT r.id, r.rocnik, r.stav, r.zdroj, r.vytvoreno, r.fakt_nazev, r.fakt_ico, r.pocet_osob,
                    u.id AS uid, u.email, u.titul, u.jmeno, u.prijmeni, u.telefon, u.specializace,
                    (SELECT COUNT(*) FROM registrace r2 WHERE r2.ucastnik_id = u.id) AS pocet_rocniku
             FROM registrace r JOIN ucastnici u ON u.id = r.ucastnik_id WHERE 1=1';
     $par = [];
     if ($rocnik) { $sql .= ' AND r.rocnik = ?'; $par[] = $rocnik; }
-    if ($q) { $sql .= " AND (u.email LIKE ? OR u.jmeno LIKE ? OR u.prijmeni LIKE ?)"; $w = "%$q%"; array_push($par, $w, $w, $w); }
+    if ($stav)   { $sql .= ' AND r.stav = ?'; $par[] = $stav; }
+    if ($q) { $sql .= " AND (u.email LIKE ? OR u.jmeno LIKE ? OR u.prijmeni LIKE ? OR u.telefon LIKE ? OR (u.jmeno || ' ' || u.prijmeni) LIKE ?)";
+              $w = "%$q%"; array_push($par, $w, $w, $w, $w, $w); }
     $sql .= ' ORDER BY r.vytvoreno DESC LIMIT 1000';
     $st = $pdo->prepare($sql); $st->execute($par);
     return $st->fetchAll(PDO::FETCH_ASSOC);
+}
+
+$detail_u = null; $detail_reg = [];
+if ($admin && $a === 'detail') {
+    $uid = (int)($_GET['uid'] ?? 0);
+    $st = $pdo->prepare('SELECT * FROM ucastnici WHERE id = ?'); $st->execute([$uid]);
+    $detail_u = $st->fetch(PDO::FETCH_ASSOC);
+    if (!$detail_u) { $chyba = 'Účastník nenalezen.'; $a = 'prehled'; }
+    else {
+        $st = $pdo->prepare('SELECT * FROM registrace WHERE ucastnik_id = ? ORDER BY rocnik DESC'); $st->execute([$uid]);
+        $detail_reg = $st->fetchAll(PDO::FETCH_ASSOC);
+    }
 }
 
 $stavy_barvy = ['nová'=>'#f6c344','potvrzená'=>'#4f8ef6','zaplacená'=>'#3bb273','zrušená'=>'#d9534f'];
@@ -191,50 +249,79 @@ $stavy_barvy = ['nová'=>'#f6c344','potvrzená'=>'#4f8ef6','zaplacená'=>'#3bb27
 <meta name="robots" content="noindex,nofollow">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500&display=swap" rel="stylesheet">
 <style>
-:root{--bg:#F4F4F4;--pink:#FFB3C1;--blue:#0027BA;--navy:#000A32;--radius:16px}
+:root{--bg:#F4F4F4;--pink:#FFB3C1;--blue:#0027BA;--blue-dark:#002099;--navy:#000A32;--radius:16px;--side:225px}
 *{margin:0;padding:0;box-sizing:border-box}
-body{font-family:"Space Grotesk",sans-serif;background:var(--bg);color:#1a1a2e;font-size:15px}
+body{font-family:"Space Grotesk",sans-serif;background:var(--bg);color:#1a1a2e;font-size:15px;min-height:100vh}
 a{color:var(--blue)}
-.top{background:var(--blue);color:var(--pink);padding:14px 22px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
-.top .logo{font-size:19px;letter-spacing:-.03em;text-transform:uppercase;color:var(--pink);text-decoration:none;font-weight:500}
-.top nav{display:flex;gap:4px;flex-wrap:wrap}
-.top nav a{color:var(--pink);text-decoration:none;font-size:13px;text-transform:uppercase;letter-spacing:.03em;padding:8px 14px;border-radius:999px}
-.top nav a.akt,.top nav a:hover{background:rgba(255,179,193,.18)}
-.top .kdo{margin-left:auto;font-size:12.5px;opacity:.8}
-.wrap{max-width:1180px;margin:26px auto;padding:0 16px}
-h1{font-weight:400;text-transform:uppercase;letter-spacing:-.04em;font-size:30px;color:var(--blue);margin-bottom:18px}
+/* ---------- levé menu ---------- */
+.side{position:fixed;left:0;top:0;bottom:0;width:var(--side);background:var(--blue);color:var(--pink);display:flex;flex-direction:column;padding:22px 14px;z-index:10}
+.side .logo{font-size:19px;letter-spacing:-.03em;text-transform:uppercase;color:var(--pink);text-decoration:none;font-weight:500;padding:0 10px 18px;border-bottom:1px solid rgba(255,179,193,.25);margin-bottom:14px}
+.side .logo small{display:block;font-size:10.5px;letter-spacing:.14em;opacity:.65;margin-top:4px}
+.side nav{display:flex;flex-direction:column;gap:3px;flex:1}
+.side nav a{color:var(--pink);text-decoration:none;font-size:13.5px;letter-spacing:.03em;padding:11px 12px;border-radius:10px;display:flex;align-items:center;gap:9px}
+.side nav a.akt{background:var(--pink);color:var(--blue);font-weight:500}
+.side nav a:hover:not(.akt){background:rgba(255,179,193,.14)}
+.side .kdo{font-size:12px;opacity:.85;padding:12px 10px 0;border-top:1px solid rgba(255,179,193,.25);line-height:1.8}
+.side .kdo a{color:var(--pink)}
+.obsah{margin-left:var(--side);padding:28px 30px;max-width:1240px}
+@media(max-width:900px){
+  .side{position:static;width:auto;flex-direction:row;align-items:center;gap:10px;padding:10px 14px;flex-wrap:wrap}
+  .side .logo{border:0;padding:0 8px;margin:0}
+  .side .logo small{display:none}
+  .side nav{flex-direction:row;flex-wrap:wrap}
+  .side nav a{padding:8px 11px}
+  .side .kdo{border:0;padding:0;margin-left:auto}
+  .obsah{margin:0;padding:16px}
+  .skryt-mobil{display:none}
+}
+/* ---------- obsah ---------- */
+h1{font-weight:400;text-transform:uppercase;letter-spacing:-.04em;font-size:28px;color:var(--blue);margin-bottom:16px}
+h2.mensi{font-weight:500;font-size:15px;text-transform:uppercase;letter-spacing:.05em;color:var(--blue);margin-bottom:14px}
 .karta{background:#fff;border-radius:var(--radius);padding:22px;margin-bottom:16px;box-shadow:0 1px 4px rgba(0,10,50,.06)}
 table{width:100%;border-collapse:collapse;font-size:13.5px}
-th{Text-align:left;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#777;padding:8px 10px;border-bottom:2px solid #eee}
+th{text-align:left;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#777;padding:8px 10px;border-bottom:2px solid #eee;white-space:nowrap}
 td{padding:9px 10px;border-bottom:1px solid #f0f0f3;vertical-align:middle}
 tr:hover td{background:#fafafe}
 .stitek{display:inline-block;color:#fff;border-radius:999px;padding:2px 10px;font-size:11.5px}
 .op{display:inline-block;background:var(--pink);color:var(--blue);border-radius:999px;padding:2px 9px;font-size:11.5px;font-weight:500}
-.filtry{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:16px}
+.filtry{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:16px;background:#fff;border-radius:var(--radius);padding:14px 16px;box-shadow:0 1px 4px rgba(0,10,50,.06)}
+.filtry .pocet{font-size:12.5px;color:#888;margin-left:4px}
 input,select,textarea{font-family:inherit;font-size:14px;padding:10px 12px;border:1px solid #d8d8e2;border-radius:10px;background:#fff}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--blue)}
 .btn{display:inline-block;background:var(--blue);color:var(--pink);border:0;border-radius:999px;padding:11px 20px;font-family:inherit;font-size:13px;text-transform:uppercase;letter-spacing:.03em;cursor:pointer;text-decoration:none}
-.btn:hover{background:#002099}
+.btn:hover{background:var(--blue-dark)}
 .btn2{background:transparent;color:var(--blue);border:1px solid var(--blue)}
+.btn2:hover{background:var(--blue);color:var(--pink)}
 .btn-mini{font-size:11px;padding:5px 10px}
 .ok,.err{border-radius:10px;padding:13px 16px;margin-bottom:14px}
 .ok{background:#d9f2e4;color:#0a5c35}.err{background:#ffe1e1;color:#8f1d1d}
-.mrizka{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin-bottom:16px}
-.dlazdice{background:var(--blue);color:var(--pink);border-radius:var(--radius);padding:18px 20px}
-.dlazdice b{display:block;font-size:34px;font-weight:400;letter-spacing:-.04em}
-.dlazdice span{font-size:12px;text-transform:uppercase;letter-spacing:.05em;opacity:.75}
+.mrizka{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:16px}
+.dlazdice{background:var(--blue);color:var(--pink);border-radius:var(--radius);padding:16px 18px}
+.dlazdice b{display:block;font-size:30px;font-weight:400;letter-spacing:-.04em}
+.dlazdice span{font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;opacity:.75}
 form.inline{display:inline}
 label.b{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#666;margin:12px 0 6px}
 .radek{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
 .pozn{font-size:12.5px;color:#888;margin-top:8px}
 .login{max-width:420px;margin:60px auto}
 code{background:#eef;padding:2px 6px;border-radius:6px;font-size:12.5px}
-@media(max-width:760px){.skryt-mobil{display:none}}
+.drobky{font-size:13px;margin-bottom:14px}
+.drobky a{text-decoration:none}
+.udaj{font-size:13px;color:#666}
+.udaj b{color:#1a1a2e;font-weight:500}
+.reg-hlava{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
+.reg-hlava .rocnik-t{font-size:18px;color:var(--blue);text-transform:uppercase;letter-spacing:-.02em}
+details.fakt{margin-top:10px;border-top:1px dashed #e4e4ec;padding-top:10px}
+details.fakt summary{cursor:pointer;font-size:13px;color:var(--blue);user-select:none}
+.jmeno-odkaz{text-decoration:none;font-weight:500}
+.jmeno-odkaz:hover{text-decoration:underline}
 </style>
 </head>
 <body>
 
 <?php if ($a === 'setup'): ?>
-<div class="wrap login">
+<div class="obsah" style="margin:0 auto">
+<div class="login">
   <div class="karta">
     <h1>První spuštění</h1>
     <p style="margin-bottom:14px">Vytvořte si první správcovský účet administrace registrací MEZI SMĚRY.</p>
@@ -249,9 +336,11 @@ code{background:#eef;padding:2px 6px;border-radius:6px;font-size:12.5px}
     </form>
   </div>
 </div>
+</div>
 
 <?php elseif (!$admin): ?>
-<div class="wrap login">
+<div class="obsah" style="margin:0 auto">
+<div class="login">
   <div class="karta">
     <h1>Přihlášení</h1>
     <?php if ($chyba): ?><div class="err"><?=e($chyba)?></div><?php endif; ?>
@@ -263,26 +352,50 @@ code{background:#eef;padding:2px 6px;border-radius:6px;font-size:12.5px}
     </form>
   </div>
 </div>
+</div>
 
 <?php else: ?>
-<div class="top">
-  <a class="logo" href="?a=prehled">MEZI/SMĚRY — administrace</a>
+<aside class="side">
+  <a class="logo" href="?a=prehled">MEZI/SMĚRY<small>ADMINISTRACE REGISTRACÍ</small></a>
   <nav>
-    <a href="?a=prehled" class="<?= $a==='prehled'?'akt':'' ?>">Registrace</a>
-    <a href="?a=opakovani" class="<?= $a==='opakovani'?'akt':'' ?>">Opakovaní účastníci</a>
-    <a href="?a=pridat" class="<?= $a==='pridat'?'akt':'' ?>">Přidat ručně</a>
-    <a href="?a=import" class="<?= $a==='import'?'akt':'' ?>">Import</a>
-    <a href="?a=spravci" class="<?= $a==='spravci'?'akt':'' ?>">Přístupy</a>
-    <a href="?a=system" class="<?= $a==='system'?'akt':'' ?>">Systém</a>
+    <a href="?a=prehled" class="<?= in_array($a, ['prehled','detail'], true)?'akt':'' ?>">👥 Účastníci</a>
+    <a href="?a=opakovani" class="<?= $a==='opakovani'?'akt':'' ?>">🔁 Opakovaní</a>
+    <a href="?a=pridat" class="<?= $a==='pridat'?'akt':'' ?>">➕ Přidat ručně</a>
+    <a href="?a=import" class="<?= $a==='import'?'akt':'' ?>">📄 Import</a>
+    <a href="?a=spravci" class="<?= $a==='spravci'?'akt':'' ?>">🔑 Přístupy</a>
+    <a href="?a=system" class="<?= $a==='system'?'akt':'' ?>">⚙️ Systém</a>
   </nav>
-  <span class="kdo"><?=e($admin['email'])?> · <a style="color:var(--pink)" href="?a=heslo">změna hesla</a> · <a style="color:var(--pink)" href="?a=logout">odhlásit</a></span>
-</div>
-<div class="wrap">
+  <div class="kdo">
+    <?=e($admin['jmeno'] !== '' ? $admin['jmeno'] : $admin['email'])?><br>
+    <a href="?a=heslo">změna hesla</a> · <a href="?a=logout">odhlásit</a>
+  </div>
+</aside>
+
+<main class="obsah">
   <?php if ($zprava): ?><div class="ok"><?=e($zprava)?></div><?php endif; ?>
   <?php if ($chyba): ?><div class="err"><?=e($chyba)?></div><?php endif; ?>
 
   <?php if ($a === 'prehled'): ?>
-    <h1>Registrace</h1>
+    <h1>Účastníci</h1>
+
+    <?php $seznam = nacti_registrace($pdo, $vybrany_rocnik, $vybrany_stav, $hledat); ?>
+    <form class="filtry" method="get" action="">
+      <input type="hidden" name="a" value="prehled">
+      <select name="rocnik" onchange="this.form.submit()">
+        <option value="">Všechny ročníky</option>
+        <?php foreach ($rocniky as $r): ?><option value="<?=e($r)?>" <?= $vybrany_rocnik===$r?'selected':'' ?>>Ročník <?=e($r)?></option><?php endforeach; ?>
+      </select>
+      <select name="stav" onchange="this.form.submit()">
+        <option value="">Všechny stavy</option>
+        <?php foreach ($stavy as $s): ?><option value="<?=$s?>" <?= $vybrany_stav===$s?'selected':'' ?>><?=$s?></option><?php endforeach; ?>
+      </select>
+      <input type="text" name="q" value="<?=e($hledat)?>" placeholder="Hledat jméno / e-mail / telefon…">
+      <button class="btn btn2 btn-mini" type="submit">Hledat</button>
+      <?php if ($vybrany_rocnik || $vybrany_stav || $hledat): ?><a class="btn-mini" style="font-size:12px" href="?a=prehled">✕ zrušit filtr</a><?php endif; ?>
+      <span class="pocet"><?=count($seznam)?> záznamů</span>
+      <a class="btn btn-mini" style="margin-left:auto" href="?a=export&rocnik=<?=e($vybrany_rocnik)?>">⬇ Export CSV<?= $vybrany_rocnik ? ' ('.e($vybrany_rocnik).')' : '' ?></a>
+    </form>
+
     <?php
       $celkem = (int)$pdo->query('SELECT COUNT(*) FROM registrace')->fetchColumn();
       $aktualni = $pdo->prepare('SELECT COUNT(*) FROM registrace WHERE rocnik = ?');
@@ -295,29 +408,19 @@ code{background:#eef;padding:2px 6px;border-radius:6px;font-size:12.5px}
       $osob = (int)$osob->fetchColumn();
     ?>
     <div class="mrizka">
-      <div class="dlazdice"><b><?=$aktualni?></b><span>ročník <?=e(AKTUALNI_ROCNIK)?></span></div>
-      <div class="dlazdice"><b><?=$osob?></b><span>osob celkem (ročník <?=e(AKTUALNI_ROCNIK)?>)</span></div>
+      <div class="dlazdice"><b><?=$aktualni?></b><span>registrací — ročník <?=e(AKTUALNI_ROCNIK)?></span></div>
+      <div class="dlazdice"><b><?=$osob?></b><span>osob — ročník <?=e(AKTUALNI_ROCNIK)?></span></div>
       <div class="dlazdice"><b><?=$celkem?></b><span>registrací celkem</span></div>
       <div class="dlazdice"><b><?=$kontaktu?></b><span>kontaktů v databázi</span></div>
-      <div class="dlazdice"><b><?=$vraceji?></b><span>vracejících se účastníků</span></div>
+      <div class="dlazdice"><b><?=$vraceji?></b><span>vracejících se</span></div>
     </div>
 
     <div class="karta">
-      <form class="filtry" method="get" action="">
-        <input type="hidden" name="a" value="prehled">
-        <select name="rocnik" onchange="this.form.submit()">
-          <option value="">Všechny ročníky</option>
-          <?php foreach ($rocniky as $r): ?><option value="<?=e($r)?>" <?= $vybrany_rocnik===$r?'selected':'' ?>>Ročník <?=e($r)?></option><?php endforeach; ?>
-        </select>
-        <input type="text" name="q" value="<?=e($hledat)?>" placeholder="Hledat jméno / e-mail…">
-        <button class="btn btn2 btn-mini" type="submit">Hledat</button>
-        <a class="btn btn-mini" style="margin-left:auto" href="?a=export&rocnik=<?=e($vybrany_rocnik)?>">⬇ Export CSV<?= $vybrany_rocnik ? ' ('.e($vybrany_rocnik).')' : '' ?></a>
-      </form>
       <table>
-        <tr><th>Jméno</th><th>E-mail</th><th class="skryt-mobil">Telefon</th><th>Osob</th><th>Ročník</th><th>Stav</th><th class="skryt-mobil">Zdroj</th><th class="skryt-mobil">Účasti</th><th class="skryt-mobil">Vytvořeno</th><th></th></tr>
-        <?php foreach (nacti_registrace($pdo, $vybrany_rocnik, $hledat) as $r): ?>
+        <tr><th>Jméno</th><th>E-mail</th><th class="skryt-mobil">Telefon</th><th>Osob</th><th>Ročník</th><th>Stav</th><th class="skryt-mobil">Účasti</th><th class="skryt-mobil">Vytvořeno</th><th></th></tr>
+        <?php foreach ($seznam as $r): ?>
         <tr>
-          <td><?=e(trim($r['titul'].' '.$r['jmeno'].' '.$r['prijmeni']))?><?= $r['fakt_ico'] ? ' <span title="Má fakturační údaje">🧾</span>' : '' ?></td>
+          <td><a class="jmeno-odkaz" href="?a=detail&uid=<?=$r['uid']?>"><?=e(trim($r['titul'].' '.$r['jmeno'].' '.$r['prijmeni']))?></a><?= $r['fakt_ico'] || $r['fakt_nazev'] ? ' <span title="Má fakturační údaje">🧾</span>' : '' ?></td>
           <td><a href="mailto:<?=e($r['email'])?>"><?=e($r['email'])?></a></td>
           <td class="skryt-mobil"><?=e($r['telefon'])?></td>
           <td><?= (int)$r['pocet_osob'] > 1 ? '<span class="op">'.(int)$r['pocet_osob'].'</span>' : '1' ?></td>
@@ -327,45 +430,153 @@ code{background:#eef;padding:2px 6px;border-radius:6px;font-size:12.5px}
               <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
               <input type="hidden" name="id" value="<?=$r['id']?>">
               <input type="hidden" name="zpet_rocnik" value="<?=e($vybrany_rocnik)?>">
+              <input type="hidden" name="zpet_stav" value="<?=e($vybrany_stav)?>">
+              <input type="hidden" name="zpet_q" value="<?=e($hledat)?>">
               <select name="stav" onchange="this.form.submit()" style="padding:4px 6px;font-size:12px;border-radius:999px;background:<?=$stavy_barvy[$r['stav']]??'#999'?>;color:#fff;border:0">
-                <?php foreach (['nová','potvrzená','zaplacená','zrušená'] as $s): ?>
+                <?php foreach ($stavy as $s): ?>
                   <option value="<?=$s?>" <?= $r['stav']===$s?'selected':'' ?>><?=$s?></option>
                 <?php endforeach; ?>
               </select>
             </form>
           </td>
-          <td class="skryt-mobil"><?=e($r['zdroj'])?></td>
           <td class="skryt-mobil"><?= $r['pocet_rocniku'] > 1 ? '<span class="op">'.$r['pocet_rocniku'].'×</span>' : '1×' ?></td>
           <td class="skryt-mobil" style="white-space:nowrap"><?=e(substr($r['vytvoreno'],0,16))?></td>
-          <td>
+          <td style="white-space:nowrap">
+            <a class="btn btn2 btn-mini" href="?a=detail&uid=<?=$r['uid']?>">detail</a>
             <form class="inline" method="post" action="?a=smazat" onsubmit="return confirm('Smazat registraci <?=e($r['email'])?> (<?=e($r['rocnik'])?>)?')">
               <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
               <input type="hidden" name="id" value="<?=$r['id']?>">
               <input type="hidden" name="zpet_rocnik" value="<?=e($vybrany_rocnik)?>">
+              <input type="hidden" name="zpet_stav" value="<?=e($vybrany_stav)?>">
+              <input type="hidden" name="zpet_q" value="<?=e($hledat)?>">
               <button class="btn btn2 btn-mini" style="border-color:#d9534f;color:#d9534f">✕</button>
             </form>
           </td>
         </tr>
         <?php endforeach; ?>
+        <?php if (!$seznam): ?><tr><td colspan="9" style="color:#888;padding:22px 10px">Nic nenalezeno — upravte filtr.</td></tr><?php endif; ?>
       </table>
-      <p class="pozn">🧾 = účastník vyplnil fakturační údaje (zobrazí se v exportu a připravují se pro automatickou fakturaci).</p>
+      <p class="pozn">🧾 = účastník má fakturační údaje · kliknutím na jméno otevřete detail účastníka s historií a fakturačními údaji.</p>
+    </div>
+
+  <?php elseif ($a === 'detail' && $detail_u): ?>
+    <p class="drobky"><a href="?a=prehled">← zpět na účastníky</a></p>
+    <h1><?=e(trim($detail_u['titul'].' '.$detail_u['jmeno'].' '.$detail_u['prijmeni']))?>
+      <?php if (count($detail_reg) > 1): ?><span class="op" style="vertical-align:middle;font-size:13px"><?=count($detail_reg)?>× účast</span><?php endif; ?>
+    </h1>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:16px;align-items:start">
+      <div class="karta">
+        <h2 class="mensi">Kontaktní údaje</h2>
+        <form method="post" action="?a=ucastnik-uloz">
+          <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
+          <input type="hidden" name="uid" value="<?=$detail_u['id']?>">
+          <div class="radek">
+            <div><label class="b">Titul</label><input type="text" name="titul" value="<?=e($detail_u['titul'])?>" style="width:100%"></div>
+            <div><label class="b">Jméno *</label><input type="text" name="jmeno" value="<?=e($detail_u['jmeno'])?>" required style="width:100%"></div>
+            <div><label class="b">Příjmení *</label><input type="text" name="prijmeni" value="<?=e($detail_u['prijmeni'])?>" required style="width:100%"></div>
+          </div>
+          <div class="radek">
+            <div><label class="b">E-mail *</label><input type="email" name="email" value="<?=e($detail_u['email'])?>" required style="width:100%"></div>
+            <div><label class="b">Telefon</label><input type="text" name="telefon" value="<?=e($detail_u['telefon'])?>" style="width:100%"></div>
+          </div>
+          <label class="b">Specializace / odbornost</label><input type="text" name="specializace" value="<?=e($detail_u['specializace'])?>" style="width:100%">
+          <label class="b">Interní poznámka (účastník ji nevidí)</label>
+          <textarea name="poznamka" rows="3" style="width:100%"><?=e($detail_u['poznamka'])?></textarea>
+          <p style="margin-top:14px"><button class="btn">Uložit údaje</button></p>
+        </form>
+        <p class="pozn">V databázi od: <?=e(substr((string)$detail_u['vytvoreno'],0,16))?> · <a href="mailto:<?=e($detail_u['email'])?>">napsat e-mail</a></p>
+      </div>
+
+      <div>
+        <?php foreach ($detail_reg as $reg): ?>
+        <div class="karta">
+          <div class="reg-hlava">
+            <span class="rocnik-t">Ročník <?=e($reg['rocnik'])?></span>
+            <span class="stitek" style="background:<?=$stavy_barvy[$reg['stav']]??'#999'?>"><?=e($reg['stav'])?></span>
+            <span class="udaj">zdroj: <b><?=e($reg['zdroj'])?></b></span>
+            <span class="udaj">registrováno: <b><?=e(substr((string)$reg['vytvoreno'],0,16))?></b></span>
+            <form class="inline" method="post" action="?a=smazat" style="margin-left:auto"
+                  onsubmit="return confirm('Smazat registraci na ročník <?=e($reg['rocnik'])?>?')">
+              <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
+              <input type="hidden" name="id" value="<?=$reg['id']?>">
+              <input type="hidden" name="zpet_uid" value="<?=$detail_u['id']?>">
+              <button class="btn btn2 btn-mini" style="border-color:#d9534f;color:#d9534f">✕ smazat</button>
+            </form>
+          </div>
+          <form class="inline" method="post" action="?a=stav">
+            <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
+            <input type="hidden" name="id" value="<?=$reg['id']?>">
+            <input type="hidden" name="zpet_uid" value="<?=$detail_u['id']?>">
+            <label class="b" style="display:inline-block;margin-right:8px">Stav</label>
+            <select name="stav" onchange="this.form.submit()">
+              <?php foreach ($stavy as $s): ?><option value="<?=$s?>" <?= $reg['stav']===$s?'selected':'' ?>><?=$s?></option><?php endforeach; ?>
+            </select>
+          </form>
+
+          <form method="post" action="?a=registrace-uloz">
+            <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
+            <input type="hidden" name="id" value="<?=$reg['id']?>">
+            <input type="hidden" name="uid" value="<?=$detail_u['id']?>">
+            <div class="radek">
+              <div><label class="b">Počet osob</label><input type="number" name="pocet_osob" value="<?=(int)$reg['pocet_osob']?>" min="1" max="10" style="width:100%"></div>
+              <div><label class="b">Číslo faktury</label><input type="text" value="<?=e($reg['cislo_faktury'])?>" disabled style="width:100%;background:#f6f6fa" title="Doplní se automaticky při fakturaci"></div>
+            </div>
+            <details class="fakt" <?= ($reg['fakt_nazev'] || $reg['fakt_ico'] || $reg['fakt_dic'] || $reg['fakt_adresa']) ? 'open' : '' ?>>
+              <summary>🧾 Fakturační údaje<?= ($reg['fakt_nazev'] || $reg['fakt_ico']) ? ': ' . e(trim($reg['fakt_nazev'] . ' ' . ($reg['fakt_ico'] ? '(IČO ' . $reg['fakt_ico'] . ')' : ''))) : ' — nevyplněno' ?></summary>
+              <div class="radek">
+                <div><label class="b">Název / jméno</label><input type="text" name="fakt_nazev" value="<?=e($reg['fakt_nazev'])?>" style="width:100%"></div>
+                <div><label class="b">IČO</label><input type="text" name="fakt_ico" value="<?=e($reg['fakt_ico'])?>" style="width:100%"></div>
+              </div>
+              <div class="radek">
+                <div><label class="b">DIČ</label><input type="text" name="fakt_dic" value="<?=e($reg['fakt_dic'])?>" style="width:100%"></div>
+                <div><label class="b">Adresa</label><input type="text" name="fakt_adresa" value="<?=e($reg['fakt_adresa'])?>" style="width:100%"></div>
+              </div>
+            </details>
+            <label class="b">Poznámka k registraci</label>
+            <textarea name="poznamka" rows="2" style="width:100%"><?=e($reg['poznamka'])?></textarea>
+            <p style="margin-top:12px"><button class="btn btn2">Uložit registraci</button></p>
+          </form>
+        </div>
+        <?php endforeach; ?>
+
+        <div class="karta">
+          <h2 class="mensi">Přidat registraci na další ročník</h2>
+          <form method="post" action="?a=pridat">
+            <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
+            <input type="hidden" name="email" value="<?=e($detail_u['email'])?>">
+            <input type="hidden" name="titul" value="<?=e($detail_u['titul'])?>">
+            <input type="hidden" name="jmeno" value="<?=e($detail_u['jmeno'])?>">
+            <input type="hidden" name="prijmeni" value="<?=e($detail_u['prijmeni'])?>">
+            <input type="hidden" name="telefon" value="<?=e($detail_u['telefon'])?>">
+            <input type="hidden" name="specializace" value="<?=e($detail_u['specializace'])?>">
+            <div class="radek" style="align-items:end">
+              <div><label class="b">Ročník</label>
+                <select name="rocnik" style="width:100%"><?php foreach ($rocniky as $r): ?><option <?= $r===AKTUALNI_ROCNIK?'selected':'' ?>><?=e($r)?></option><?php endforeach; ?></select></div>
+              <div><label class="b">Počet osob</label><input type="number" name="pocet_osob" value="1" min="1" max="10" style="width:100%"></div>
+              <div><button class="btn" style="width:100%">Přidat</button></div>
+            </div>
+          </form>
+        </div>
+      </div>
     </div>
 
   <?php elseif ($a === 'opakovani'): ?>
     <h1>Opakovaní účastníci</h1>
     <div class="karta">
       <table>
-        <tr><th>Jméno</th><th>E-mail</th><th>Počet účastí</th><th>Ročníky</th></tr>
+        <tr><th>Jméno</th><th>E-mail</th><th>Počet účastí</th><th>Ročníky</th><th></th></tr>
         <?php
-        $st = $pdo->query("SELECT u.titul,u.jmeno,u.prijmeni,u.email,COUNT(*) pocet,GROUP_CONCAT(r.rocnik, ', ') rocniky
+        $st = $pdo->query("SELECT u.id uid,u.titul,u.jmeno,u.prijmeni,u.email,COUNT(*) pocet,GROUP_CONCAT(r.rocnik, ', ') rocniky
                            FROM registrace r JOIN ucastnici u ON u.id=r.ucastnik_id
                            GROUP BY u.id HAVING COUNT(*) > 1 ORDER BY pocet DESC, u.prijmeni");
         foreach ($st as $r): ?>
         <tr>
-          <td><?=e(trim($r['titul'].' '.$r['jmeno'].' '.$r['prijmeni']))?></td>
+          <td><a class="jmeno-odkaz" href="?a=detail&uid=<?=$r['uid']?>"><?=e(trim($r['titul'].' '.$r['jmeno'].' '.$r['prijmeni']))?></a></td>
           <td><a href="mailto:<?=e($r['email'])?>"><?=e($r['email'])?></a></td>
           <td><span class="op"><?=$r['pocet']?>×</span></td>
           <td><?=e($r['rocniky'])?></td>
+          <td><a class="btn btn2 btn-mini" href="?a=detail&uid=<?=$r['uid']?>">detail</a></td>
         </tr>
         <?php endforeach; ?>
       </table>
@@ -389,11 +600,11 @@ code{background:#eef;padding:2px 6px;border-radius:6px;font-size:12.5px}
         </div>
         <div class="radek">
           <div><label class="b">Ročník</label>
-          <select name="rocnik"><?php foreach ($rocniky as $r): ?><option <?= $r===AKTUALNI_ROCNIK?'selected':'' ?>><?=e($r)?></option><?php endforeach; ?><option>2025</option><option>2026</option></select></div>
+          <select name="rocnik" style="width:100%"><?php foreach ($rocniky as $r): ?><option <?= $r===AKTUALNI_ROCNIK?'selected':'' ?>><?=e($r)?></option><?php endforeach; ?><option>2025</option><option>2026</option></select></div>
           <div><label class="b">Počet osob</label><input type="number" name="pocet_osob" value="1" min="1" max="10" style="width:100%"></div>
         </div>
         <p style="margin-top:16px"><button class="btn">Uložit registraci</button></p>
-        <p class="pozn">Potvrzovací e-mail se při ručním přidání neposílá — hodí se pro telefonické přihlášky.</p>
+        <p class="pozn">Potvrzovací e-mail se při ručním přidání neposílá — hodí se pro telefonické přihlášky. Fakturační údaje doplníte v detailu účastníka.</p>
       </form>
     </div>
 
@@ -438,7 +649,7 @@ jan.novak@email.cz;MUDr.;Jan;Novák;+420601234567"></textarea>
       </table>
     </div>
     <div class="karta">
-      <h1 style="font-size:20px">Nový přístup (majitelé, agentura…)</h1>
+      <h2 class="mensi">Nový přístup (majitelé, agentura…)</h2>
       <form method="post" action="?a=spravci-pridat">
         <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
         <div class="radek">
@@ -454,7 +665,7 @@ jan.novak@email.cz;MUDr.;Jan;Novák;+420601234567"></textarea>
   <?php elseif ($a === 'system'): ?>
     <h1>Systém</h1>
     <div class="karta">
-      <h1 style="font-size:20px">Verze souborů na serveru</h1>
+      <h2 class="mensi">Verze souborů na serveru</h2>
       <table style="margin-bottom:18px">
         <tr><th>Soubor</th><th>Naposledy změněn</th><th>Velikost</th></tr>
         <?php $koren = dirname(__DIR__); foreach (AKTUALIZOVATELNE as $s): $p = $koren . '/' . $s; ?>
@@ -484,7 +695,7 @@ jan.novak@email.cz;MUDr.;Jan;Novák;+420601234567"></textarea>
       </form>
     </div>
   <?php endif; ?>
-</div>
+</main>
 <?php endif; ?>
 </body>
 </html>
