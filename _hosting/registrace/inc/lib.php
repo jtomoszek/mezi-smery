@@ -12,10 +12,13 @@ const NAZEV_AKCE        = 'MEZI SMĚRY 3';
 const TERMIN_AKCE       = '19.–20. 3. 2027';
 const MISTO_AKCE        = 'Ibis Styles Relax, Rožnov pod Radhoštěm';
 const MAIL_ORGANIZATOR  = 'vanek@4educa.cz';
+const MAIL_ORGANIZATOR2 = 'pokorny@4educa.cz';
+const MAIL_UBYTOVANI    = 'pokorny@4educa.cz';   // kontakt pro ubytování (Josef Pokorný)
 const MAIL_FROM         = 'registrace@mezismery.cz';
 const WEB_URL           = 'https://mezismery.cz';
-const CENA_VCAS         = '3 800 Kč (do 11. 3. 2027)';
-const CENA_POZDE        = '4 500 Kč (od 12. 3. 2027)';
+const CENA_VCAS         = '4 500 Kč (časná registrace do 5. 3. 2027)';
+const CENA_POZDE        = '5 500 Kč (pozdní registrace od 6. 3. 2027)';
+const DATUM_CASNA_DO    = '2027-03-05';          // poslední den časné registrace
 // zdroj pro tlačítko „Aktualizovat z GitHubu" v administraci
 const GITHUB_RAW        = 'https://raw.githubusercontent.com/jtomoszek/mezi-smery/main/_hosting/registrace/';
 const AKTUALIZOVATELNE  = ['index.php', 'inc/lib.php', 'admin/index.php'];
@@ -49,9 +52,11 @@ function init_schema(PDO $pdo): void {
         prijmeni TEXT NOT NULL,
         telefon TEXT DEFAULT '',
         specializace TEXT DEFAULT '',
+        clk TEXT DEFAULT '',               -- evidenční číslo ČLK
         poznamka TEXT DEFAULT '',
         vytvoreno TEXT DEFAULT (datetime('now','localtime'))
     )");
+    try { $pdo->exec("ALTER TABLE ucastnici ADD COLUMN clk TEXT DEFAULT ''"); } catch (PDOException $ex) { /* sloupec už existuje */ }
     $pdo->exec("CREATE TABLE IF NOT EXISTS registrace (
         id INTEGER PRIMARY KEY,
         ucastnik_id INTEGER NOT NULL REFERENCES ucastnici(id) ON DELETE CASCADE,
@@ -64,12 +69,16 @@ function init_schema(PDO $pdo): void {
         fakt_adresa TEXT DEFAULT '',
         cislo_faktury TEXT DEFAULT '',     -- připraveno pro napojení fakturace
         pocet_osob INTEGER DEFAULT 1,      -- kolik osob přijde (včetně registrovaného)
+        poplatek TEXT DEFAULT '',          -- časná / pozdní
+        ubytovani INTEGER DEFAULT 0,       -- zájem o ubytování (kontaktuje J. Pokorný)
         poznamka TEXT DEFAULT '',
         vytvoreno TEXT DEFAULT (datetime('now','localtime')),
         UNIQUE(ucastnik_id, rocnik)
     )");
-    // migrace existující DB: doplnění sloupce pocet_osob
+    // migrace existující DB: doplnění novějších sloupců
     try { $pdo->exec("ALTER TABLE registrace ADD COLUMN pocet_osob INTEGER DEFAULT 1"); } catch (PDOException $ex) { /* sloupec už existuje */ }
+    try { $pdo->exec("ALTER TABLE registrace ADD COLUMN poplatek TEXT DEFAULT ''"); } catch (PDOException $ex) { /* sloupec už existuje */ }
+    try { $pdo->exec("ALTER TABLE registrace ADD COLUMN ubytovani INTEGER DEFAULT 0"); } catch (PDOException $ex) { /* sloupec už existuje */ }
     $pdo->exec("CREATE TABLE IF NOT EXISTS admini (
         id INTEGER PRIMARY KEY,
         email TEXT UNIQUE NOT NULL COLLATE NOCASE,
@@ -254,7 +263,7 @@ function aktualizuj_z_githubu(): array {
  * Založí/aktualizuje účastníka podle e-mailu a přidá registraci na ročník.
  * Vrací ['ok'=>bool, 'duplicitni'=>bool, 'ucastnik_id'=>int]
  */
-function zaregistruj(array $u, string $rocnik, string $zdroj, array $fakt = [], int $pocet_osob = 1): array {
+function zaregistruj(array $u, string $rocnik, string $zdroj, array $fakt = [], int $pocet_osob = 1, array $extra = []): array {
     $pocet_osob = max(1, min(10, $pocet_osob));
     $pdo = db();
     $st = $pdo->prepare('SELECT id FROM ucastnici WHERE email = ?');
@@ -268,23 +277,25 @@ function zaregistruj(array $u, string $rocnik, string $zdroj, array $fakt = [], 
             jmeno = CASE WHEN :jmeno != '' THEN :jmeno ELSE jmeno END,
             prijmeni = CASE WHEN :prijmeni != '' THEN :prijmeni ELSE prijmeni END,
             telefon = CASE WHEN :telefon != '' THEN :telefon ELSE telefon END,
-            specializace = CASE WHEN :spec != '' THEN :spec ELSE specializace END
+            specializace = CASE WHEN :spec != '' THEN :spec ELSE specializace END,
+            clk = CASE WHEN :clk != '' THEN :clk ELSE clk END
             WHERE id = :id")->execute([
                 ':titul' => $u['titul'], ':jmeno' => $u['jmeno'], ':prijmeni' => $u['prijmeni'],
-                ':telefon' => $u['telefon'], ':spec' => $u['specializace'], ':id' => $id]);
+                ':telefon' => $u['telefon'], ':spec' => $u['specializace'], ':clk' => $u['clk'] ?? '', ':id' => $id]);
     } else {
-        $pdo->prepare('INSERT INTO ucastnici (email, titul, jmeno, prijmeni, telefon, specializace)
-                       VALUES (?,?,?,?,?,?)')
-            ->execute([$u['email'], $u['titul'], $u['jmeno'], $u['prijmeni'], $u['telefon'], $u['specializace']]);
+        $pdo->prepare('INSERT INTO ucastnici (email, titul, jmeno, prijmeni, telefon, specializace, clk)
+                       VALUES (?,?,?,?,?,?,?)')
+            ->execute([$u['email'], $u['titul'], $u['jmeno'], $u['prijmeni'], $u['telefon'], $u['specializace'], $u['clk'] ?? '']);
         $id = (int)$pdo->lastInsertId();
     }
 
     try {
-        $pdo->prepare('INSERT INTO registrace (ucastnik_id, rocnik, zdroj, fakt_nazev, fakt_ico, fakt_dic, fakt_adresa, pocet_osob, stav)
-                       VALUES (?,?,?,?,?,?,?,?,?)')
+        $pdo->prepare('INSERT INTO registrace (ucastnik_id, rocnik, zdroj, fakt_nazev, fakt_ico, fakt_dic, fakt_adresa, pocet_osob, poplatek, ubytovani, stav)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?)')
             ->execute([$id, $rocnik, $zdroj,
                        $fakt['nazev'] ?? '', $fakt['ico'] ?? '', $fakt['dic'] ?? '', $fakt['adresa'] ?? '',
                        $pocet_osob,
+                       $extra['poplatek'] ?? '', (int)($extra['ubytovani'] ?? 0),
                        $zdroj === 'import' ? 'potvrzená' : 'nová']);
     } catch (PDOException $ex) {
         return ['ok' => true, 'duplicitni' => true, 'ucastnik_id' => (int)$id];

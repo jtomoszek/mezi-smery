@@ -126,9 +126,10 @@ if ($admin && $_SERVER['REQUEST_METHOD'] === 'POST') {
         elseif (clean($_POST['jmeno'] ?? '') === '' || clean($_POST['prijmeni'] ?? '') === '') { $chyba = 'Vyplňte jméno a příjmení.'; $a = 'detail'; $_GET['uid'] = $uid; }
         else {
             try {
-                $pdo->prepare('UPDATE ucastnici SET email=?, titul=?, jmeno=?, prijmeni=?, telefon=?, specializace=?, poznamka=? WHERE id=?')
+                $pdo->prepare('UPDATE ucastnici SET email=?, titul=?, jmeno=?, prijmeni=?, telefon=?, specializace=?, clk=?, poznamka=? WHERE id=?')
                     ->execute([$em, clean($_POST['titul'] ?? ''), clean($_POST['jmeno'] ?? ''), clean($_POST['prijmeni'] ?? ''),
-                               clean($_POST['telefon'] ?? ''), clean($_POST['specializace'] ?? ''), clean($_POST['poznamka'] ?? '', 1000), $uid]);
+                               clean($_POST['telefon'] ?? ''), clean($_POST['specializace'] ?? ''), clean($_POST['clk'] ?? ''),
+                               clean($_POST['poznamka'] ?? '', 1000), $uid]);
                 header('Location: ?a=detail&uid=' . $uid . '&m=' . urlencode('Údaje účastníka uloženy.')); exit;
             } catch (PDOException $ex) {
                 $chyba = 'Tento e-mail už má jiný účastník.'; $a = 'detail'; $_GET['uid'] = $uid;
@@ -139,8 +140,10 @@ if ($admin && $_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($a === 'registrace-uloz') {
         $rid = (int)($_POST['id'] ?? 0);
         $uid = (int)($_POST['uid'] ?? 0);
-        $pdo->prepare('UPDATE registrace SET pocet_osob=?, fakt_nazev=?, fakt_ico=?, fakt_dic=?, fakt_adresa=?, poznamka=? WHERE id=?')
+        $pop = in_array($_POST['poplatek'] ?? '', ['časná','pozdní',''], true) ? (string)$_POST['poplatek'] : '';
+        $pdo->prepare('UPDATE registrace SET pocet_osob=?, poplatek=?, ubytovani=?, fakt_nazev=?, fakt_ico=?, fakt_dic=?, fakt_adresa=?, poznamka=? WHERE id=?')
             ->execute([max(1, min(10, (int)($_POST['pocet_osob'] ?? 1))),
+                       $pop, empty($_POST['ubytovani']) ? 0 : 1,
                        clean($_POST['fakt_nazev'] ?? ''), clean($_POST['fakt_ico'] ?? ''), clean($_POST['fakt_dic'] ?? ''),
                        clean($_POST['fakt_adresa'] ?? ''), clean($_POST['poznamka'] ?? '', 1000), $rid]);
         header('Location: ?a=detail&uid=' . $uid . '&m=' . urlencode('Registrace uložena.')); exit;
@@ -194,10 +197,11 @@ if ($admin && $a === 'export') {
     header('Content-Disposition: attachment; filename="mezismery-ucastnici' . ($rocnik ? "-$rocnik" : '') . '.csv"');
     echo "\xEF\xBB\xBF"; // BOM pro Excel
     $out = fopen('php://output', 'w');
-    fputcsv($out, ['email','titul','jmeno','prijmeni','telefon','specializace','pocet_osob','rocnik','stav','zdroj','fakt_nazev','fakt_ico','fakt_dic','fakt_adresa','registrovano'], ';', '"', '\\');
-    $sql = 'SELECT u.email,u.titul,u.jmeno,u.prijmeni,u.telefon,u.specializace,r.pocet_osob,r.rocnik,r.stav,r.zdroj,
-                   r.fakt_nazev,r.fakt_ico,r.fakt_dic,r.fakt_adresa,r.vytvoreno
-            FROM registrace r JOIN ucastnici u ON u.id = r.ucastnik_id';
+    fputcsv($out, ['email','titul','jmeno','prijmeni','telefon','specializace','cislo_clk','pocet_osob','poplatek','zajem_o_ubytovani','rocnik','stav','zdroj','fakt_nazev','fakt_ico','fakt_dic','fakt_adresa','registrovano'], ';', '"', '\\');
+    $sql = "SELECT u.email,u.titul,u.jmeno,u.prijmeni,u.telefon,u.specializace,u.clk,r.pocet_osob,r.poplatek,
+                   CASE WHEN r.ubytovani = 1 THEN 'ano' ELSE 'ne' END,
+                   r.rocnik,r.stav,r.zdroj,r.fakt_nazev,r.fakt_ico,r.fakt_dic,r.fakt_adresa,r.vytvoreno
+            FROM registrace r JOIN ucastnici u ON u.id = r.ucastnik_id";
     $par = [];
     if ($rocnik) { $sql .= ' WHERE r.rocnik = ?'; $par[] = $rocnik; }
     $sql .= ' ORDER BY r.vytvoreno DESC';
@@ -213,7 +217,7 @@ $hledat         = clean($_GET['q'] ?? '');
 $stavy          = ['nová','potvrzená','zaplacená','zrušená'];
 
 function nacti_registrace(PDO $pdo, string $rocnik, string $stav, string $q): array {
-    $sql = 'SELECT r.id, r.rocnik, r.stav, r.zdroj, r.vytvoreno, r.fakt_nazev, r.fakt_ico, r.pocet_osob,
+    $sql = 'SELECT r.id, r.rocnik, r.stav, r.zdroj, r.vytvoreno, r.fakt_nazev, r.fakt_ico, r.pocet_osob, r.ubytovani,
                    u.id AS uid, u.email, u.titul, u.jmeno, u.prijmeni, u.telefon, u.specializace,
                    (SELECT COUNT(*) FROM registrace r2 WHERE r2.ucastnik_id = u.id) AS pocet_rocniku
             FROM registrace r JOIN ucastnici u ON u.id = r.ucastnik_id WHERE 1=1';
@@ -420,7 +424,7 @@ details.fakt summary{cursor:pointer;font-size:13px;color:var(--blue);user-select
         <tr><th>Jméno</th><th>E-mail</th><th class="skryt-mobil">Telefon</th><th>Osob</th><th>Ročník</th><th>Stav</th><th class="skryt-mobil">Účasti</th><th class="skryt-mobil">Vytvořeno</th><th></th></tr>
         <?php foreach ($seznam as $r): ?>
         <tr>
-          <td><a class="jmeno-odkaz" href="?a=detail&uid=<?=$r['uid']?>"><?=e(trim($r['titul'].' '.$r['jmeno'].' '.$r['prijmeni']))?></a><?= $r['fakt_ico'] || $r['fakt_nazev'] ? ' <span title="Má fakturační údaje">🧾</span>' : '' ?></td>
+          <td><a class="jmeno-odkaz" href="?a=detail&uid=<?=$r['uid']?>"><?=e(trim($r['titul'].' '.$r['jmeno'].' '.$r['prijmeni']))?></a><?= $r['fakt_ico'] || $r['fakt_nazev'] ? ' <span title="Má fakturační údaje">🧾</span>' : '' ?><?= !empty($r['ubytovani']) ? ' <span title="Zájem o ubytování">🛏️</span>' : '' ?></td>
           <td><a href="mailto:<?=e($r['email'])?>"><?=e($r['email'])?></a></td>
           <td class="skryt-mobil"><?=e($r['telefon'])?></td>
           <td><?= (int)$r['pocet_osob'] > 1 ? '<span class="op">'.(int)$r['pocet_osob'].'</span>' : '1' ?></td>
@@ -456,7 +460,7 @@ details.fakt summary{cursor:pointer;font-size:13px;color:var(--blue);user-select
         <?php endforeach; ?>
         <?php if (!$seznam): ?><tr><td colspan="9" style="color:#888;padding:22px 10px">Nic nenalezeno — upravte filtr.</td></tr><?php endif; ?>
       </table>
-      <p class="pozn">🧾 = účastník má fakturační údaje · kliknutím na jméno otevřete detail účastníka s historií a fakturačními údaji.</p>
+      <p class="pozn">🧾 = má fakturační údaje · 🛏️ = zájem o ubytování · kliknutím na jméno otevřete detail účastníka s historií a fakturačními údaji.</p>
     </div>
 
   <?php elseif ($a === 'detail' && $detail_u): ?>
@@ -480,7 +484,10 @@ details.fakt summary{cursor:pointer;font-size:13px;color:var(--blue);user-select
             <div><label class="b">E-mail *</label><input type="email" name="email" value="<?=e($detail_u['email'])?>" required style="width:100%"></div>
             <div><label class="b">Telefon</label><input type="text" name="telefon" value="<?=e($detail_u['telefon'])?>" style="width:100%"></div>
           </div>
-          <label class="b">Specializace / odbornost</label><input type="text" name="specializace" value="<?=e($detail_u['specializace'])?>" style="width:100%">
+          <div class="radek">
+            <div><label class="b">Specializace / odbornost</label><input type="text" name="specializace" value="<?=e($detail_u['specializace'])?>" style="width:100%"></div>
+            <div><label class="b">Evidenční číslo ČLK</label><input type="text" name="clk" value="<?=e($detail_u['clk'] ?? '')?>" style="width:100%"></div>
+          </div>
           <label class="b">Interní poznámka (účastník ji nevidí)</label>
           <textarea name="poznamka" rows="3" style="width:100%"><?=e($detail_u['poznamka'])?></textarea>
           <p style="margin-top:14px"><button class="btn">Uložit údaje</button></p>
@@ -520,8 +527,18 @@ details.fakt summary{cursor:pointer;font-size:13px;color:var(--blue);user-select
             <input type="hidden" name="uid" value="<?=$detail_u['id']?>">
             <div class="radek">
               <div><label class="b">Počet osob</label><input type="number" name="pocet_osob" value="<?=(int)$reg['pocet_osob']?>" min="1" max="10" style="width:100%"></div>
+              <div><label class="b">Poplatek</label>
+                <select name="poplatek" style="width:100%">
+                  <option value="" <?= ($reg['poplatek'] ?? '')===''?'selected':'' ?>>— neurčeno —</option>
+                  <option value="časná" <?= ($reg['poplatek'] ?? '')==='časná'?'selected':'' ?>>časná (4 500 Kč)</option>
+                  <option value="pozdní" <?= ($reg['poplatek'] ?? '')==='pozdní'?'selected':'' ?>>pozdní (5 500 Kč)</option>
+                </select></div>
               <div><label class="b">Číslo faktury</label><input type="text" value="<?=e($reg['cislo_faktury'])?>" disabled style="width:100%;background:#f6f6fa" title="Doplní se automaticky při fakturaci"></div>
             </div>
+            <label class="b" style="display:flex;align-items:center;gap:8px;text-transform:none;letter-spacing:0;font-size:13.5px;color:#1a1a2e">
+              <input type="checkbox" name="ubytovani" value="1" <?= !empty($reg['ubytovani']) ? 'checked' : '' ?>>
+              🛏️ Zájem o ubytování (kontaktuje Josef Pokorný, pokorny@4educa.cz)
+            </label>
             <details class="fakt" <?= ($reg['fakt_nazev'] || $reg['fakt_ico'] || $reg['fakt_dic'] || $reg['fakt_adresa']) ? 'open' : '' ?>>
               <summary>🧾 Fakturační údaje<?= ($reg['fakt_nazev'] || $reg['fakt_ico']) ? ': ' . e(trim($reg['fakt_nazev'] . ' ' . ($reg['fakt_ico'] ? '(IČO ' . $reg['fakt_ico'] . ')' : ''))) : ' — nevyplněno' ?></summary>
               <div class="radek">
