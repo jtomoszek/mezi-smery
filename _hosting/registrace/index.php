@@ -7,8 +7,7 @@ $odeslano = false; $chyby = []; $duplicitni = false;
 $f = ['titul'=>'','jmeno'=>'','prijmeni'=>'','email'=>'','telefon'=>'','specializace'=>'','clk'=>'',
       'fakt_nazev'=>'','fakt_ico'=>'','fakt_dic'=>'','fakt_adresa'=>''];
 $pocet_osob = 1;
-$ubytovani = 0;
-$poplatek = (date('Y-m-d') <= DATUM_CASNA_DO) ? 'časná' : 'pozdní';
+$ubytovani_volba = '';   // 'ano' / 'ne' — bez předvolené odpovědi
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_check();
@@ -17,12 +16,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     foreach ($f as $k => $v) { $f[$k] = clean((string)($_POST[$k] ?? '')); }
     $pocet_osob = max(1, min(5, (int)($_POST['pocet_osob'] ?? 1)));
-    $ubytovani = empty($_POST['ubytovani']) ? 0 : 1;
-    $poplatek = in_array($_POST['poplatek'] ?? '', ['časná','pozdní'], true) ? $_POST['poplatek'] : $poplatek;
+    $ubytovani_volba = in_array($_POST['ubytovani'] ?? '', ['ano','ne'], true) ? $_POST['ubytovani'] : '';
 
     if ($f['jmeno'] === '')            $chyby[] = 'Vyplňte prosím jméno.';
     if ($f['prijmeni'] === '')         $chyby[] = 'Vyplňte prosím příjmení.';
     if (!valid_email($f['email']))     $chyby[] = 'Vyplňte prosím platný e-mail.';
+    if ($ubytovani_volba === '')       $chyby[] = 'Vyberte prosím, zda máte zájem o ubytování.';
     if (empty($_POST['souhlas']))      $chyby[] = 'Pro registraci je nutný souhlas se zpracováním osobních údajů.';
 
     if (!$chyby) {
@@ -32,15 +31,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             AKTUALNI_ROCNIK, 'web',
             ['nazev'=>$f['fakt_nazev'], 'ico'=>$f['fakt_ico'], 'dic'=>$f['fakt_dic'], 'adresa'=>$f['fakt_adresa']],
             $pocet_osob,
-            ['poplatek'=>$poplatek, 'ubytovani'=>$ubytovani]
+            ['ubytovani'=>$ubytovani_volba === 'ano' ? 1 : 0]
         );
         $odeslano = true;
         $duplicitni = $vysledek['duplicitni'];
 
         if (!$duplicitni) {
+            // e-maily se skládají výhradně z ULOŽENÉ registrace (cena, počet osob, celkem)
+            $reg = $vysledek['registrace'];
             $cele_jmeno = trim($f['titul'] . ' ' . $f['jmeno'] . ' ' . $f['prijmeni']);
-            $osob_text = $pocet_osob === 1 ? '1 osoba' : ($pocet_osob <= 4 ? "$pocet_osob osoby" : "$pocet_osob osob");
-            $poplatek_text = $poplatek === 'časná' ? CENA_VCAS : CENA_POZDE;
+            $osob_u = (int)$reg['pocet_osob'];
+            $osob_text = $osob_u === 1 ? '1 osoba' : ($osob_u <= 4 ? "$osob_u osoby" : "$osob_u osob");
 
             // e-mail organizátorovi (HTML v grafice webu)
             $radek = function (string $n, string $v): string {
@@ -56,32 +57,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 . $radek('E-mail', $f['email'])
                 . $radek('Telefon', $f['telefon'])
                 . $radek('Specializace', $f['specializace'])
-                . $radek('Ev. číslo ČLK', $f['clk'])
+                . $radek('Číslo ČLK', $f['clk'])
                 . $radek('Počet osob', $osob_text)
-                . $radek('Poplatek', $poplatek . ' — ' . $poplatek_text)
-                . $radek('Zájem o ubytování', $ubytovani ? 'ANO — kontaktovat: ' . MAIL_UBYTOVANI : 'ne')
+                . $radek('Cena za osobu', kc($reg['cena_za_osobu'] !== null ? (int)$reg['cena_za_osobu'] : null) . ($reg['poplatek'] ? ' (' . $reg['poplatek'] . ')' : ''))
+                . $radek('Celkem', kc($reg['cena_celkem'] !== null ? (int)$reg['cena_celkem'] : null))
+                . $radek('Zájem o ubytování', (int)$reg['ubytovani'] === 1 ? 'ANO — kontaktovat: ' . MAIL_UBYTOVANI : 'ne')
                 . $radek('Fakturace', trim($f['fakt_nazev'] . ($f['fakt_ico'] ? ', IČO ' . $f['fakt_ico'] : '') . ($f['fakt_dic'] ? ', DIČ ' . $f['fakt_dic'] : '')))
                 . $radek('Fakt. adresa', $f['fakt_adresa'])
                 . '</table>'
                 . '<p style="margin:22px 0 0;"><a href="https://registrace.mezismery.cz/admin/" style="display:inline-block;background-color:#0027BA;color:#FFB3C1;text-decoration:none;border-radius:999px;padding:13px 26px;font-size:13px;letter-spacing:.5px;text-transform:uppercase;">Otev&#345;&#237;t administraci</a></p>',
                 $f['email']);
 
-            // potvrzení účastníkovi (HTML v grafice webu)
-            posli_mail_html($f['email'],
-                'Potvrzení registrace — ' . NAZEV_AKCE,
-                'D&#283;kujeme za va&#353;i registraci',
-                '<p style="margin:0 0 16px;">Dobr&#253; den,</p>'
-                . '<p style="margin:0 0 16px;">d&#283;kujeme za Va&#353;i registraci na <strong>' . e(NAZEV_AKCE) . '</strong> — multioborov&#233; setk&#225;n&#237; pro ambulantn&#237; specialisty.</p>'
-                . mail_box(
-                    '<strong style="text-transform:uppercase;letter-spacing:.5px;">Term&#237;n:</strong> ' . e(TERMIN_AKCE) . '<br>'
-                  . '<strong style="text-transform:uppercase;letter-spacing:.5px;">M&#237;sto:</strong> ' . e(MISTO_AKCE) . '<br>'
-                  . '<strong style="text-transform:uppercase;letter-spacing:.5px;">Po&#269;et osob:</strong> ' . e($osob_text) . '<br>'
-                  . '<strong style="text-transform:uppercase;letter-spacing:.5px;">Registra&#269;n&#237; poplatek:</strong> ' . e($poplatek_text)
-                  . ($ubytovani ? '<br><strong style="text-transform:uppercase;letter-spacing:.5px;">Ubytov&#225;n&#237;:</strong> m&#225;te z&#225;jem — ozve se V&#225;m Josef Pokorn&#253; (' . e(MAIL_UBYTOVANI) . ')' : ''))
-                . '<p style="margin:0 0 16px;">Ohledn&#283; platby za registraci V&#225;s budeme kontaktovat e-mailem.</p>'
-                . '<p style="margin:0 0 16px;">V&nbsp;p&#345;&#237;pad&#283; dotaz&#367; se obra&#357;te na <a href="mailto:' . e(MAIL_ORGANIZATOR) . '" style="color:#0027BA;">' . e(MAIL_ORGANIZATOR) . '</a> nebo +420&nbsp;604&nbsp;289&nbsp;352.</p>'
-                . '<p style="margin:0;">T&#283;&#353;&#237;me se na V&#225;s!<br><strong>T&#253;m ' . e(NAZEV_AKCE) . '</strong></p>',
-                MAIL_ORGANIZATOR);
+            // potvrzení účastníkovi — obsah výhradně z uložené registrace (lib: email_potvrzeni)
+            $potvrzeni = email_potvrzeni($f, $reg);
+            posli_mail_html($f['email'], $potvrzeni['predmet'], $potvrzeni['nadpis'], $potvrzeni['obsah'], MAIL_ORGANIZATOR);
         }
     }
 }
@@ -113,6 +102,9 @@ input:focus,textarea:focus,select:focus{border-color:var(--pink)}
 input::placeholder{color:rgba(255,179,193,.45)}
 .radek{display:grid;grid-template-columns:1fr 2fr 2fr;gap:12px}
 .radek2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.radek label,.radek2 label{min-width:0}
+input,select,textarea{min-width:0;max-width:100%}
+@media(max-width:640px){.radek,.radek2{grid-template-columns:1fr}}
 .oddel{margin:26px 0 14px;color:var(--pink);font-size:15px;letter-spacing:.03em;text-transform:uppercase;border-top:1px solid rgba(255,179,193,.3);padding-top:22px}
 .souhlas{flex-direction:row;align-items:flex-start;gap:10px;text-transform:none;letter-spacing:0;font-size:13px;line-height:1.5}
 .souhlas input{margin-top:2px}
@@ -123,8 +115,11 @@ button:hover{background:var(--pink);color:var(--blue)}
 .err{background:#ffe1e1;color:#8f1d1d}
 .warn{background:#fff3d6;color:#7a5a00}
 .poplatek-box{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px}
-.poplatek-box label{flex-direction:row;align-items:flex-start;gap:12px;border:1px solid rgba(255,179,193,.35);border-radius:12px;padding:16px;cursor:pointer;text-transform:none;letter-spacing:0;margin:0}
+.poplatek-box label,.cena-karta{display:flex;flex-direction:row;align-items:flex-start;gap:12px;border:1px solid rgba(255,179,193,.35);border-radius:12px;padding:16px;text-transform:none;letter-spacing:0;margin:0;font-size:15px;color:var(--pink)}
+.poplatek-box label{cursor:pointer}
 .poplatek-box label:has(input:checked){border-color:var(--pink);background:rgba(255,179,193,.1)}
+.cena-karta{opacity:.55}
+.cena-karta.plati{opacity:1;border-color:var(--pink);background:rgba(255,179,193,.1)}
 .poplatek-box .castka{display:block;font-size:22px;color:var(--pink);margin:2px 0 4px}
 .poplatek-box small{color:rgba(255,179,193,.7);font-size:12px;line-height:1.45}
 .poplatek-box input{margin-top:4px}
@@ -168,7 +163,7 @@ button:hover{background:var(--pink);color:var(--blue)}
         </div>
         <div class="radek2">
           <label>Specializace / odbornost<input type="text" name="specializace" value="<?=e($f['specializace'])?>" placeholder="např. gastroenterologie"></label>
-          <label>Evidenční číslo ČLK<input type="text" name="clk" value="<?=e($f['clk'])?>" placeholder="např. 1234567890"></label>
+          <label>Číslo ČLK (ČLK ID)<input type="text" name="clk" value="<?=e($f['clk'])?>" placeholder="např. 1234567890"></label>
         </div>
         <label>Počet osob
           <select name="pocet_osob">
@@ -182,16 +177,23 @@ button:hover{background:var(--pink);color:var(--blue)}
         <p class="info">Pokud přijdete s kolegy či doprovodem, vyberte celkový počet osob — registrační poplatek se hradí za každou osobu.</p>
 
         <div class="oddel">Registrační poplatek</div>
+        <?php $ted_casna = typ_poplatku() === 'časná'; ?>
         <div class="poplatek-box">
-          <label><input type="radio" name="poplatek" value="časná" <?= $poplatek==='časná'?'checked':'' ?> required>
-            <span>Časná registrace<span class="castka">4 500 Kč</span><small>do 5. 3. 2027</small></span></label>
-          <label><input type="radio" name="poplatek" value="pozdní" <?= $poplatek==='pozdní'?'checked':'' ?> required>
-            <span>Pozdní registrace<span class="castka">5 500 Kč</span><small>od 6. 3. 2027</small></span></label>
+          <div class="cena-karta <?= $ted_casna ? 'plati' : '' ?>">
+            <span>Časná registrace<span class="castka">4 500 Kč / osobu</span><small>do 5. 3. 2027<?= $ted_casna ? ' · právě platí' : '' ?></small></span>
+          </div>
+          <div class="cena-karta <?= !$ted_casna ? 'plati' : '' ?>">
+            <span>Pozdní registrace<span class="castka">5 500 Kč / osobu</span><small>od 6. 3. 2027<?= !$ted_casna ? ' · právě platí' : '' ?></small></span>
+          </div>
         </div>
-        <p class="info">Jakmile se zaregistrujete, budeme vás ohledně platby za registraci kontaktovat e-mailem.</p>
+        <p class="info">Cena se určuje automaticky podle data odeslání registrace. Jakmile se zaregistrujete, budeme vás ohledně platby za registraci kontaktovat e-mailem.</p>
 
-        <label class="souhlas"><input type="checkbox" name="ubytovani" value="1" <?= $ubytovani ? 'checked' : '' ?>>
-          Mám zájem o ubytování v hotelu Ibis Styles Relax. V případě zájmu o ubytování vás bude kontaktovat Josef Pokorný (pokorny@4educa.cz).</label>
+        <div class="oddel">Máte zájem o ubytování?</div>
+        <div class="poplatek-box">
+          <label><input type="radio" name="ubytovani" value="ano" <?= $ubytovani_volba==='ano'?'checked':'' ?> required><span>Ano</span></label>
+          <label><input type="radio" name="ubytovani" value="ne" <?= $ubytovani_volba==='ne'?'checked':'' ?> required><span>Ne</span></label>
+        </div>
+        <p class="info">Pokud máte zájem o ubytování, ozve se vám Josef Pokorný (pokorny@4educa.cz). Tato volba není rezervací pokoje.</p>
 
         <div class="oddel">Fakturační údaje (nepovinné)</div>
         <p class="info">Vyplňte, pokud chcete fakturu na ordinaci / s.r.o. — využijeme je při vystavení dokladu.</p>

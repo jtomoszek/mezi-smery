@@ -6,6 +6,8 @@
 
 declare(strict_types=1);
 
+date_default_timezone_set('Europe/Prague');
+
 // ---------- Konfigurace ----------
 const AKTUALNI_ROCNIK   = '2027';
 const NAZEV_AKCE        = 'MEZI SMĚRY 3';
@@ -18,7 +20,21 @@ const MAIL_FROM         = 'registrace@mezismery.cz';
 const WEB_URL           = 'https://mezismery.cz';
 const CENA_VCAS         = '4 500 Kč (časná registrace do 5. 3. 2027)';
 const CENA_POZDE        = '5 500 Kč (pozdní registrace od 6. 3. 2027)';
-const DATUM_CASNA_DO    = '2027-03-05';          // poslední den časné registrace
+const DATUM_CASNA_DO    = '2027-03-05';          // poslední den časné registrace (včetně, Europe/Prague)
+const CENA_CASNA_KC     = 4500;
+const CENA_POZDNI_KC    = 5500;
+
+/** Jednotková cena za osobu podle data přijetí přihlášky (Europe/Prague). */
+function cena_za_osobu(string $datum = ''): int {
+    $d = $datum !== '' ? $datum : date('Y-m-d');
+    return ($d <= DATUM_CASNA_DO) ? CENA_CASNA_KC : CENA_POZDNI_KC;
+}
+
+/** Typ poplatku ('časná' / 'pozdní') podle data přijetí přihlášky. */
+function typ_poplatku(string $datum = ''): string {
+    $d = $datum !== '' ? $datum : date('Y-m-d');
+    return ($d <= DATUM_CASNA_DO) ? 'časná' : 'pozdní';
+}
 // zdroj pro tlačítko „Aktualizovat z GitHubu" v administraci
 const GITHUB_RAW        = 'https://raw.githubusercontent.com/jtomoszek/mezi-smery/main/_hosting/registrace/';
 const AKTUALIZOVATELNE  = ['index.php', 'inc/lib.php', 'admin/index.php'];
@@ -71,6 +87,8 @@ function init_schema(PDO $pdo): void {
         pocet_osob INTEGER DEFAULT 1,      -- kolik osob přijde (včetně registrovaného)
         poplatek TEXT DEFAULT '',          -- časná / pozdní
         ubytovani INTEGER DEFAULT 0,       -- zájem o ubytování (kontaktuje J. Pokorný)
+        cena_za_osobu INTEGER,             -- uložená jednotková cena v Kč (v okamžiku přijetí)
+        cena_celkem INTEGER,               -- uložená celková částka v Kč
         poznamka TEXT DEFAULT '',
         vytvoreno TEXT DEFAULT (datetime('now','localtime')),
         UNIQUE(ucastnik_id, rocnik)
@@ -79,6 +97,8 @@ function init_schema(PDO $pdo): void {
     try { $pdo->exec("ALTER TABLE registrace ADD COLUMN pocet_osob INTEGER DEFAULT 1"); } catch (PDOException $ex) { /* sloupec už existuje */ }
     try { $pdo->exec("ALTER TABLE registrace ADD COLUMN poplatek TEXT DEFAULT ''"); } catch (PDOException $ex) { /* sloupec už existuje */ }
     try { $pdo->exec("ALTER TABLE registrace ADD COLUMN ubytovani INTEGER DEFAULT 0"); } catch (PDOException $ex) { /* sloupec už existuje */ }
+    try { $pdo->exec("ALTER TABLE registrace ADD COLUMN cena_za_osobu INTEGER"); } catch (PDOException $ex) { /* sloupec už existuje */ }
+    try { $pdo->exec("ALTER TABLE registrace ADD COLUMN cena_celkem INTEGER"); } catch (PDOException $ex) { /* sloupec už existuje */ }
     $pdo->exec("CREATE TABLE IF NOT EXISTS admini (
         id INTEGER PRIMARY KEY,
         email TEXT UNIQUE NOT NULL COLLATE NOCASE,
@@ -289,16 +309,65 @@ function zaregistruj(array $u, string $rocnik, string $zdroj, array $fakt = [], 
         $id = (int)$pdo->lastInsertId();
     }
 
+    // cena se počítá na serveru v okamžiku přijetí a UKLÁDÁ se k registraci;
+    // historické ročníky a importy se nepřeceňují
+    $cena_os = null; $cena_celkem = null; $poplatek = $extra['poplatek'] ?? '';
+    if ($rocnik === AKTUALNI_ROCNIK && $zdroj !== 'import') {
+        $cena_os = cena_za_osobu();
+        $cena_celkem = $cena_os * $pocet_osob;
+        $poplatek = typ_poplatku();
+    }
+
     try {
-        $pdo->prepare('INSERT INTO registrace (ucastnik_id, rocnik, zdroj, fakt_nazev, fakt_ico, fakt_dic, fakt_adresa, pocet_osob, poplatek, ubytovani, stav)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+        $pdo->prepare('INSERT INTO registrace (ucastnik_id, rocnik, zdroj, fakt_nazev, fakt_ico, fakt_dic, fakt_adresa, pocet_osob, poplatek, ubytovani, cena_za_osobu, cena_celkem, stav)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
             ->execute([$id, $rocnik, $zdroj,
                        $fakt['nazev'] ?? '', $fakt['ico'] ?? '', $fakt['dic'] ?? '', $fakt['adresa'] ?? '',
                        $pocet_osob,
-                       $extra['poplatek'] ?? '', (int)($extra['ubytovani'] ?? 0),
+                       $poplatek, (int)($extra['ubytovani'] ?? 0),
+                       $cena_os, $cena_celkem,
                        $zdroj === 'import' ? 'potvrzená' : 'nová']);
+        $reg_id = (int)$pdo->lastInsertId();
     } catch (PDOException $ex) {
-        return ['ok' => true, 'duplicitni' => true, 'ucastnik_id' => (int)$id];
+        return ['ok' => true, 'duplicitni' => true, 'ucastnik_id' => (int)$id, 'registrace' => null];
     }
-    return ['ok' => true, 'duplicitni' => false, 'ucastnik_id' => (int)$id];
+    $st = $pdo->prepare('SELECT * FROM registrace WHERE id = ?');
+    $st->execute([$reg_id]);
+    return ['ok' => true, 'duplicitni' => false, 'ucastnik_id' => (int)$id, 'registrace' => $st->fetch(PDO::FETCH_ASSOC)];
+}
+
+/** Formátování částky v Kč (4500 → „4 500 Kč“). */
+function kc(?int $castka): string {
+    return $castka === null ? '—' : number_format((float)$castka, 0, ',', ' ') . ' Kč';
+}
+
+/**
+ * Obsah potvrzovacího e-mailu účastníkovi — VŽDY z ULOŽENÉ registrace,
+ * ne z ceny platné v okamžiku odeslání e-mailu (bezpečné i pro opožděné odeslání).
+ * Vrací ['predmet', 'nadpis', 'obsah'].
+ */
+function email_potvrzeni(array $uc, array $reg): array {
+    $osob = (int)($reg['pocet_osob'] ?? 1);
+    $osob_text = $osob === 1 ? '1 osoba' : ($osob <= 4 ? "$osob osoby" : "$osob osob");
+    $cena_os = isset($reg['cena_za_osobu']) && $reg['cena_za_osobu'] !== null ? (int)$reg['cena_za_osobu'] : null;
+    $celkem  = isset($reg['cena_celkem']) && $reg['cena_celkem'] !== null ? (int)$reg['cena_celkem'] : null;
+    $ubytovani = (int)($reg['ubytovani'] ?? 0) === 1;
+
+    $obsah = '<p style="margin:0 0 16px;">Dobr&#253; den,</p>'
+        . '<p style="margin:0 0 16px;">d&#283;kujeme za Va&#353;i registraci na <strong>' . e(NAZEV_AKCE) . '</strong> — multioborov&#233; setk&#225;n&#237; pro ambulantn&#237; specialisty.</p>'
+        . mail_box(
+            '<strong style="text-transform:uppercase;letter-spacing:.5px;">Term&#237;n:</strong> ' . e(TERMIN_AKCE) . '<br>'
+          . '<strong style="text-transform:uppercase;letter-spacing:.5px;">M&#237;sto:</strong> ' . e(MISTO_AKCE) . '<br>'
+          . '<strong style="text-transform:uppercase;letter-spacing:.5px;">Po&#269;et osob:</strong> ' . e($osob_text) . '<br>'
+          . '<strong style="text-transform:uppercase;letter-spacing:.5px;">Cena za osobu:</strong> ' . e(kc($cena_os)) . ($reg['poplatek'] ? ' (' . e((string)$reg['poplatek']) . ' registrace)' : '') . '<br>'
+          . '<strong style="text-transform:uppercase;letter-spacing:.5px;">Celkem:</strong> ' . e(kc($celkem)) . '<br>'
+          . '<strong style="text-transform:uppercase;letter-spacing:.5px;">Z&#225;jem o ubytov&#225;n&#237;:</strong> ' . ($ubytovani ? 'ano' : 'ne')
+          . ($ubytovani ? ' — ozve se V&#225;m Josef Pokorn&#253; (' . e(MAIL_UBYTOVANI) . '). Tato volba nen&#237; rezervac&#237; pokoje.' : ''))
+        . '<p style="margin:0 0 16px;">Ohledn&#283; platby za registraci V&#225;s budeme kontaktovat e-mailem.</p>'
+        . '<p style="margin:0 0 16px;">V&nbsp;p&#345;&#237;pad&#283; dotaz&#367; se obra&#357;te na <a href="mailto:' . e(MAIL_ORGANIZATOR) . '" style="color:#0027BA;">' . e(MAIL_ORGANIZATOR) . '</a> nebo +420&nbsp;604&nbsp;289&nbsp;352.</p>'
+        . '<p style="margin:0;">T&#283;&#353;&#237;me se na V&#225;s!<br><strong>T&#253;m ' . e(NAZEV_AKCE) . '</strong></p>';
+
+    return ['predmet' => 'Potvrzení registrace — ' . NAZEV_AKCE,
+            'nadpis'  => 'D&#283;kujeme za va&#353;i registraci',
+            'obsah'   => $obsah];
 }

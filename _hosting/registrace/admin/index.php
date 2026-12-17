@@ -197,8 +197,9 @@ if ($admin && $a === 'export') {
     header('Content-Disposition: attachment; filename="mezismery-ucastnici' . ($rocnik ? "-$rocnik" : '') . '.csv"');
     echo "\xEF\xBB\xBF"; // BOM pro Excel
     $out = fopen('php://output', 'w');
-    fputcsv($out, ['email','titul','jmeno','prijmeni','telefon','specializace','cislo_clk','pocet_osob','poplatek','zajem_o_ubytovani','rocnik','stav','zdroj','fakt_nazev','fakt_ico','fakt_dic','fakt_adresa','registrovano'], ';', '"', '\\');
+    fputcsv($out, ['email','titul','jmeno','prijmeni','telefon','specializace','cislo_clk','pocet_osob','poplatek','cena_za_osobu_kc','cena_celkem_kc','zajem_o_ubytovani','rocnik','stav','zdroj','fakt_nazev','fakt_ico','fakt_dic','fakt_adresa','registrovano'], ';', '"', '\\');
     $sql = "SELECT u.email,u.titul,u.jmeno,u.prijmeni,u.telefon,u.specializace,u.clk,r.pocet_osob,r.poplatek,
+                   r.cena_za_osobu,r.cena_celkem,
                    CASE WHEN r.ubytovani = 1 THEN 'ano' ELSE 'ne' END,
                    r.rocnik,r.stav,r.zdroj,r.fakt_nazev,r.fakt_ico,r.fakt_dic,r.fakt_adresa,r.vytvoreno
             FROM registrace r JOIN ucastnici u ON u.id = r.ucastnik_id";
@@ -533,6 +534,8 @@ details.fakt summary{cursor:pointer;font-size:13px;color:var(--blue);user-select
                   <option value="časná" <?= ($reg['poplatek'] ?? '')==='časná'?'selected':'' ?>>časná (4 500 Kč)</option>
                   <option value="pozdní" <?= ($reg['poplatek'] ?? '')==='pozdní'?'selected':'' ?>>pozdní (5 500 Kč)</option>
                 </select></div>
+              <div><label class="b">Cena (uloženo při přijetí)</label>
+                <input type="text" value="<?= $reg['cena_celkem'] !== null ? e(kc((int)$reg['cena_za_osobu']) . ' / os. · celkem ' . kc((int)$reg['cena_celkem'])) : '—' ?>" disabled style="width:100%;background:#f6f6fa" title="Uložená částka z okamžiku přijetí přihlášky — podklad pro fakturaci"></div>
               <div><label class="b">Číslo faktury</label><input type="text" value="<?=e($reg['cislo_faktury'])?>" disabled style="width:100%;background:#f6f6fa" title="Doplní se automaticky při fakturaci"></div>
             </div>
             <label class="b" style="display:flex;align-items:center;gap:8px;text-transform:none;letter-spacing:0;font-size:13.5px;color:#1a1a2e">
