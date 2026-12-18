@@ -98,6 +98,7 @@ h1{font-weight:400;text-transform:uppercase;letter-spacing:-.05em;line-height:.9
 label{display:flex;flex-direction:column;gap:8px;font-size:12px;font-weight:500;letter-spacing:.05em;text-transform:uppercase;color:rgba(255,179,193,.75);margin-bottom:16px}
 input[type=text],input[type=email],input[type=tel],textarea,select{font-family:inherit;font-size:16px;color:var(--pink);background:transparent;border:1px solid rgba(255,179,193,.35);border-radius:10px;padding:14px 16px;outline:none}
 select option{color:var(--blue);background:#fff}
+select{appearance:none;-webkit-appearance:none;padding-right:46px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23FFB3C1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 16px center;background-size:12px 8px;cursor:pointer}
 input:focus,textarea:focus,select:focus{border-color:var(--pink)}
 input::placeholder{color:rgba(255,179,193,.45)}
 .radek{display:grid;grid-template-columns:1fr 2fr 2fr;gap:12px}

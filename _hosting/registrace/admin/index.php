@@ -4,6 +4,22 @@ require __DIR__ . '/../inc/lib.php';
 session_boot();
 $pdo = db();
 
+/** Minimalistické čárové SVG ikony (stroke = aktuální barva textu). */
+function ikona(string $n, int $px = 15): string {
+    $p = [
+        'ucastnici' => '<circle cx="5.5" cy="5" r="2.5"/><path d="M1.5 13.5c0-2.8 1.8-4.5 4-4.5s4 1.7 4 4.5"/><circle cx="11.8" cy="5.5" r="1.9"/><path d="M12.5 9.3c1.5.5 2.3 1.9 2.3 4.2"/>',
+        'opakovani' => '<path d="M13.8 8a5.8 5.8 0 1 1-1.7-4.1"/><path d="M12.6 1.3v2.9H9.7"/>',
+        'pridat'    => '<path d="M8 3.2v9.6M3.2 8h9.6"/>',
+        'import'    => '<path d="M9.5 1.5h-5a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V4.5z"/><path d="M9.5 1.5v3h3"/>',
+        'pristupy'  => '<circle cx="5" cy="11" r="3"/><path d="M7.1 8.9 14 2M11.3 4.7l2.1 2.1"/>',
+        'system'    => '<path d="M2 4.3h5.9M11.5 4.3H14M2 11.7h2.5M8.1 11.7H14"/><circle cx="9.7" cy="4.3" r="1.7"/><circle cx="6.3" cy="11.7" r="1.7"/>',
+        'faktura'   => '<path d="M3.5 1.5h9v13h-9z"/><path d="M5.5 4.5h5M5.5 7h5M5.5 9.5h3"/>',
+        'postel'    => '<path d="M1.5 12.5v-7"/><circle cx="4.3" cy="7.8" r="1.3"/><path d="M7 9.3h5a2.5 2.5 0 0 1 2.5 2.5v.7"/><path d="M1.5 10.8h13v1.7"/>',
+        'stazeni'   => '<path d="M8 2.5v8M4.8 7.3 8 10.5l3.2-3.2"/><path d="M2.5 13.5h11"/>',
+    ];
+    return '<svg class="ik" width="' . $px . '" height="' . $px . '" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' . ($p[$n] ?? '') . '</svg>';
+}
+
 $a = $_GET['a'] ?? 'prehled';
 $zprava = ''; $chyba = '';
 
@@ -263,7 +279,11 @@ a{color:var(--blue)}
 .side .logo{font-size:19px;letter-spacing:-.03em;text-transform:uppercase;color:var(--pink);text-decoration:none;font-weight:500;padding:0 10px 18px;border-bottom:1px solid rgba(255,179,193,.25);margin-bottom:14px}
 .side .logo small{display:block;font-size:10.5px;letter-spacing:.14em;opacity:.65;margin-top:4px}
 .side nav{display:flex;flex-direction:column;gap:3px;flex:1}
-.side nav a{color:var(--pink);text-decoration:none;font-size:13.5px;letter-spacing:.03em;padding:11px 12px;border-radius:10px;display:flex;align-items:center;gap:9px}
+.side nav a{color:var(--pink);text-decoration:none;font-size:13.5px;letter-spacing:.03em;padding:11px 12px;border-radius:10px;display:flex;align-items:center;gap:10px}
+.side nav a .ik{opacity:.8}
+.side nav a.akt .ik{opacity:1}
+.ik{flex:none;vertical-align:-2px}
+.pikt{color:#8a8aa0;margin-left:4px}
 .side nav a.akt{background:var(--pink);color:var(--blue);font-weight:500}
 .side nav a:hover:not(.akt){background:rgba(255,179,193,.14)}
 .side .kdo{font-size:12px;opacity:.85;padding:12px 10px 0;border-top:1px solid rgba(255,179,193,.25);line-height:1.8}
@@ -293,6 +313,8 @@ tr:hover td{background:#fafafe}
 .filtry .pocet{font-size:12.5px;color:#888;margin-left:4px}
 input,select,textarea{font-family:inherit;font-size:14px;padding:10px 12px;border:1px solid #d8d8e2;border-radius:10px;background:#fff}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--blue)}
+select{appearance:none;-webkit-appearance:none;padding-right:34px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%230027BA' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;background-size:12px 8px;cursor:pointer}
+select.stav-pill{padding:4px 24px 4px 10px;font-size:12px;border-radius:999px;color:#fff;border:0;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='7'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-position:right 8px center;background-size:10px 7px}
 .btn{display:inline-block;background:var(--blue);color:var(--pink);border:0;border-radius:999px;padding:11px 20px;font-family:inherit;font-size:13px;text-transform:uppercase;letter-spacing:.03em;cursor:pointer;text-decoration:none}
 .btn:hover{background:var(--blue-dark)}
 .btn2{background:transparent;color:var(--blue);border:1px solid var(--blue)}
@@ -363,12 +385,12 @@ details.fakt summary{cursor:pointer;font-size:13px;color:var(--blue);user-select
 <aside class="side">
   <a class="logo" href="?a=prehled">MEZI/SMĚRY<small>ADMINISTRACE REGISTRACÍ</small></a>
   <nav>
-    <a href="?a=prehled" class="<?= in_array($a, ['prehled','detail'], true)?'akt':'' ?>">👥 Účastníci</a>
-    <a href="?a=opakovani" class="<?= $a==='opakovani'?'akt':'' ?>">🔁 Opakovaní</a>
-    <a href="?a=pridat" class="<?= $a==='pridat'?'akt':'' ?>">➕ Přidat ručně</a>
-    <a href="?a=import" class="<?= $a==='import'?'akt':'' ?>">📄 Import</a>
-    <a href="?a=spravci" class="<?= $a==='spravci'?'akt':'' ?>">🔑 Přístupy</a>
-    <a href="?a=system" class="<?= $a==='system'?'akt':'' ?>">⚙️ Systém</a>
+    <a href="?a=prehled" class="<?= in_array($a, ['prehled','detail'], true)?'akt':'' ?>"><?=ikona('ucastnici')?> Účastníci</a>
+    <a href="?a=opakovani" class="<?= $a==='opakovani'?'akt':'' ?>"><?=ikona('opakovani')?> Opakovaní</a>
+    <a href="?a=pridat" class="<?= $a==='pridat'?'akt':'' ?>"><?=ikona('pridat')?> Přidat ručně</a>
+    <a href="?a=import" class="<?= $a==='import'?'akt':'' ?>"><?=ikona('import')?> Import</a>
+    <a href="?a=spravci" class="<?= $a==='spravci'?'akt':'' ?>"><?=ikona('pristupy')?> Přístupy</a>
+    <a href="?a=system" class="<?= $a==='system'?'akt':'' ?>"><?=ikona('system')?> Systém</a>
   </nav>
   <div class="kdo">
     <?=e($admin['jmeno'] !== '' ? $admin['jmeno'] : $admin['email'])?><br>
@@ -398,7 +420,7 @@ details.fakt summary{cursor:pointer;font-size:13px;color:var(--blue);user-select
       <button class="btn btn2 btn-mini" type="submit">Hledat</button>
       <?php if ($vybrany_rocnik || $vybrany_stav || $hledat): ?><a class="btn-mini" style="font-size:12px" href="?a=prehled">✕ zrušit filtr</a><?php endif; ?>
       <span class="pocet"><?=count($seznam)?> záznamů</span>
-      <a class="btn btn-mini" style="margin-left:auto" href="?a=export&rocnik=<?=e($vybrany_rocnik)?>">⬇ Export CSV<?= $vybrany_rocnik ? ' ('.e($vybrany_rocnik).')' : '' ?></a>
+      <a class="btn btn-mini" style="margin-left:auto" href="?a=export&rocnik=<?=e($vybrany_rocnik)?>"><?=ikona('stazeni',13)?> Export CSV<?= $vybrany_rocnik ? ' ('.e($vybrany_rocnik).')' : '' ?></a>
     </form>
 
     <?php
@@ -425,7 +447,7 @@ details.fakt summary{cursor:pointer;font-size:13px;color:var(--blue);user-select
         <tr><th>Jméno</th><th>E-mail</th><th class="skryt-mobil">Telefon</th><th>Osob</th><th>Ročník</th><th>Stav</th><th class="skryt-mobil">Účasti</th><th class="skryt-mobil">Vytvořeno</th><th></th></tr>
         <?php foreach ($seznam as $r): ?>
         <tr>
-          <td><a class="jmeno-odkaz" href="?a=detail&uid=<?=$r['uid']?>"><?=e(trim($r['titul'].' '.$r['jmeno'].' '.$r['prijmeni']))?></a><?= $r['fakt_ico'] || $r['fakt_nazev'] ? ' <span title="Má fakturační údaje">🧾</span>' : '' ?><?= !empty($r['ubytovani']) ? ' <span title="Zájem o ubytování">🛏️</span>' : '' ?></td>
+          <td><a class="jmeno-odkaz" href="?a=detail&uid=<?=$r['uid']?>"><?=e(trim($r['titul'].' '.$r['jmeno'].' '.$r['prijmeni']))?></a><?= $r['fakt_ico'] || $r['fakt_nazev'] ? ' <span class="pikt" title="Má fakturační údaje">'.ikona('faktura',12).'</span>' : '' ?><?= !empty($r['ubytovani']) ? ' <span class="pikt" title="Zájem o ubytování">'.ikona('postel',13).'</span>' : '' ?></td>
           <td><a href="mailto:<?=e($r['email'])?>"><?=e($r['email'])?></a></td>
           <td class="skryt-mobil"><?=e($r['telefon'])?></td>
           <td><?= (int)$r['pocet_osob'] > 1 ? '<span class="op">'.(int)$r['pocet_osob'].'</span>' : '1' ?></td>
@@ -437,7 +459,7 @@ details.fakt summary{cursor:pointer;font-size:13px;color:var(--blue);user-select
               <input type="hidden" name="zpet_rocnik" value="<?=e($vybrany_rocnik)?>">
               <input type="hidden" name="zpet_stav" value="<?=e($vybrany_stav)?>">
               <input type="hidden" name="zpet_q" value="<?=e($hledat)?>">
-              <select name="stav" onchange="this.form.submit()" style="padding:4px 6px;font-size:12px;border-radius:999px;background:<?=$stavy_barvy[$r['stav']]??'#999'?>;color:#fff;border:0">
+              <select name="stav" class="stav-pill" onchange="this.form.submit()" style="background-color:<?=$stavy_barvy[$r['stav']]??'#999'?>">
                 <?php foreach ($stavy as $s): ?>
                   <option value="<?=$s?>" <?= $r['stav']===$s?'selected':'' ?>><?=$s?></option>
                 <?php endforeach; ?>
@@ -461,7 +483,7 @@ details.fakt summary{cursor:pointer;font-size:13px;color:var(--blue);user-select
         <?php endforeach; ?>
         <?php if (!$seznam): ?><tr><td colspan="9" style="color:#888;padding:22px 10px">Nic nenalezeno — upravte filtr.</td></tr><?php endif; ?>
       </table>
-      <p class="pozn">🧾 = má fakturační údaje · 🛏️ = zájem o ubytování · kliknutím na jméno otevřete detail účastníka s historií a fakturačními údaji.</p>
+      <p class="pozn"><?=ikona('faktura',12)?> = má fakturační údaje · <?=ikona('postel',13)?> = zájem o ubytování · kliknutím na jméno otevřete detail účastníka s historií a fakturačními údaji.</p>
     </div>
 
   <?php elseif ($a === 'detail' && $detail_u): ?>
@@ -540,10 +562,10 @@ details.fakt summary{cursor:pointer;font-size:13px;color:var(--blue);user-select
             </div>
             <label class="b" style="display:flex;align-items:center;gap:8px;text-transform:none;letter-spacing:0;font-size:13.5px;color:#1a1a2e">
               <input type="checkbox" name="ubytovani" value="1" <?= !empty($reg['ubytovani']) ? 'checked' : '' ?>>
-              🛏️ Zájem o ubytování (kontaktuje Josef Pokorný, pokorny@4educa.cz)
+              <?=ikona('postel',13)?> Zájem o ubytování (kontaktuje Josef Pokorný, pokorny@4educa.cz)
             </label>
             <details class="fakt" <?= ($reg['fakt_nazev'] || $reg['fakt_ico'] || $reg['fakt_dic'] || $reg['fakt_adresa']) ? 'open' : '' ?>>
-              <summary>🧾 Fakturační údaje<?= ($reg['fakt_nazev'] || $reg['fakt_ico']) ? ': ' . e(trim($reg['fakt_nazev'] . ' ' . ($reg['fakt_ico'] ? '(IČO ' . $reg['fakt_ico'] . ')' : ''))) : ' — nevyplněno' ?></summary>
+              <summary><?=ikona('faktura',12)?> Fakturační údaje<?= ($reg['fakt_nazev'] || $reg['fakt_ico']) ? ': ' . e(trim($reg['fakt_nazev'] . ' ' . ($reg['fakt_ico'] ? '(IČO ' . $reg['fakt_ico'] . ')' : ''))) : ' — nevyplněno' ?></summary>
               <div class="radek">
                 <div><label class="b">Název / jméno</label><input type="text" name="fakt_nazev" value="<?=e($reg['fakt_nazev'])?>" style="width:100%"></div>
                 <div><label class="b">IČO</label><input type="text" name="fakt_ico" value="<?=e($reg['fakt_ico'])?>" style="width:100%"></div>
@@ -698,7 +720,7 @@ jan.novak@email.cz;MUDr.;Jan;Novák;+420601234567"></textarea>
       </table>
       <form method="post" action="?a=aktualizovat" onsubmit="return confirm('Stáhnout a nasadit aktuální verzi registračního systému z GitHubu?')">
         <input type="hidden" name="csrf" value="<?=e(csrf_token())?>">
-        <button class="btn">⬇ Aktualizovat z GitHubu</button>
+        <button class="btn"><?=ikona('stazeni',13)?> Aktualizovat z GitHubu</button>
       </form>
       <p class="pozn">Stáhne nejnovější verzi souborů z repozitáře <code>jtomoszek/mezi-smery</code> (větev main, složka <code>_hosting/registrace</code>) a přepíše je na serveru.
       Databáze registrací ve složce <code>data/</code> se aktualizace nijak nedotkne. Pokud stažení nebo kontrola kteréhokoli souboru selže, nezmění se nic.</p>
